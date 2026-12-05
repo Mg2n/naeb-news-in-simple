@@ -1,0 +1,13 @@
+---
+description: Phase 4 - bilingual website, subscriptions (D1 + Brevo) and the Mishwar puzzle
+---
+Repo: naeb-news-in-simple. Read CLAUDE.md first. Build the public website in site/ (Astro + TypeScript, deployed to Cloudflare Workers with static assets) and the subscriber API with Cloudflare D1. Brand colors are in agent/brand.yaml; font IBM Plex Sans Arabic.
+
+1. Pages: /ar (default, dir=rtl) and /en (dir=ltr) with a language switch; home (latest issue + subscribe box), /<lang>/issues (archive, newest first), /<lang>/issues/<slug> (one issue), /<lang>/mishwar/<slug> (puzzle), /<lang>/subscribe, /<lang>/privacy, /<lang>/confirmed, /<lang>/unsubscribed. Issues come from Markdown content collections at site/src/content/issues/{ar,en}/<slug>.md with frontmatter (number, slug, date, title, intro, stories[] with headline, body, image, source_name, source_url, meme image) and images under site/public/issues/<slug>/. Add one sample issue in each language.
+2. D1: migration site/migrations/0001_subscribers.sql creating subscribers (id, email unique, lang ar/en/both, status pending/active/unsubscribed/bounced, confirm_token, unsub_token, created_at, confirmed_at, unsubscribed_at, signup_source) with indexes on status and tokens.
+3. API routes: POST /api/subscribe (email, lang, Turnstile token; validate, create pending, send a confirmation email in the chosen language through the Brevo transactional API), GET /api/confirm?token=, GET and POST /api/unsubscribe?token= (one-click, RFC 8058 friendly), GET /api/subscribers?status=active (requires Authorization: Bearer SUBSCRIBERS_API_TOKEN; returns id, email, lang, unsub_token). Rate-limit subscribe by IP. Secrets: BREVO_API_KEY, TURNSTILE_SECRET, SUBSCRIBERS_API_TOKEN via wrangler secrets.
+4. Mishwar: a route puzzle on a 6x6 grid. The player drags one continuous path from the car to the destination through numbered checkpoints in order, filling every cell. Generate a solvable grid from the issue slug as seed (build the solution path first, then place checkpoints along it). Timer, undo, reset, and a share button copying "Mishwar #<n> ⏱ 1:42". Our own design; do not copy any existing game. Works with touch, RTL-aware labels, no external libraries.
+5. Cloudflare Web Analytics snippet, Open Graph images per issue, sitemap, robots.txt.
+6. GitHub Actions: deploy the site on push to main using wrangler (CLOUDFLARE_API_TOKEN secret).
+
+Test it and show me the result: run the site locally with wrangler, subscribe with a test address, confirm it, list it from /api/subscribers, unsubscribe, solve a Mishwar grid, and show me screenshots of the Arabic and English home pages on a phone-sized screen.
