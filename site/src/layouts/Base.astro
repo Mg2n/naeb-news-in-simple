@@ -1,0 +1,41 @@
+---
+interface Props {
+  lang: "ar" | "en";
+  title: string;
+  description: string;
+}
+const { lang, title, description } = Astro.props;
+const dir = lang === "ar" ? "rtl" : "ltr";
+const other = lang === "ar" ? { href: "/en/", label: "English" } : { href: "/ar/", label: "العربية" };
+---
+
+<!doctype html>
+<html lang={lang} dir={dir}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="alternate" hreflang="ar" href={new URL("/ar/", Astro.site)} />
+    <link rel="alternate" hreflang="en" href={new URL("/en/", Astro.site)} />
+    <link rel="alternate" hreflang="x-default" href={new URL("/ar/", Astro.site)} />
+  </head>
+  <body>
+    <header>
+      <a href={other.href} lang={lang === "ar" ? "en" : "ar"}>{other.label}</a>
+    </header>
+    <main>
+      <slot />
+    </main>
+  </body>
+</html>
+
+<style>
+  body {
+    font-family: system-ui, "Segoe UI", Tahoma, sans-serif;
+    max-width: 40rem;
+    margin: 0 auto;
+    padding: 1.5rem;
+    line-height: 1.7;
+  }
+</style>

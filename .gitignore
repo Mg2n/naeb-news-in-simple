@@ -1,0 +1,28 @@
+# Secrets
+.env
+.env.*
+!.env.example
+site/.dev.vars
+site/.dev.vars.*
+
+# Pipeline data (pipeline.db, output/, backups/)
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Node / Astro / Cloudflare
+node_modules/
+site/dist/
+site/.astro/
+site/.wrangler/
+
+# OS / editors
+.DS_Store
+.vscode/
+.idea/

@@ -1,0 +1,1 @@
+"""News In Simple agent."""

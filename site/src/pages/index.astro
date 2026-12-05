@@ -1,0 +1,5 @@
+---
+// Arabic is the default edition. On Cloudflare, public/_redirects sends / to /ar/
+// at the edge; this page is the fallback for `astro dev` and `astro preview`.
+return Astro.redirect("/ar/");
+---

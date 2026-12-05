@@ -1,0 +1,10 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "naeb-news-in-simple",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true }
+  // D1 binding is added in Phase 4, after `wrangler d1 create news-in-simple`:
+  // "d1_databases": [{ "binding": "DB", "database_name": "news-in-simple",
+  //                    "database_id": "<id>", "migrations_dir": "migrations" }]
+}
