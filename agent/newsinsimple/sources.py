@@ -1,10 +1,11 @@
-"""News feeds from agent/sources.yaml, and downloading one feed."""
+"""News feeds from a sector's sources.yaml (agent/sectors/<id>/), and downloading one feed."""
 
 from __future__ import annotations
 
 import calendar
+import hashlib
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -14,9 +15,9 @@ import feedparser
 import httpx
 import yaml
 
-from newsinsimple.config import REPO_ROOT
+from newsinsimple.topic import fold_arabic
 
-SOURCES_FILE = REPO_ROOT / "agent" / "sources.yaml"
+OUTLETS_FILE = Path(__file__).resolve().parents[1] / "outlets.yaml"
 LANGS = {"ar", "en"}
 REGIONS = {"saudi", "gulf", "global"}
 USER_AGENT = "Mozilla/5.0 (compatible; NewsInSimpleBot/0.1; +https://naeb.ai)"
@@ -31,8 +32,6 @@ class Source:
     region: str
     weight: int
     active: bool = True
-    # General (non-car) outlets: keep only items whose title/summary mention a car keyword.
-    cars_only: bool = False
 
     @property
     def is_google_news(self) -> bool:
@@ -48,14 +47,27 @@ class FeedItem:
     publisher: str  # Google News gives the real outlet name; otherwise the source name
 
 
-def load_sources(path: Path = SOURCES_FILE) -> list[Source]:
-    """Read and validate sources.yaml. Raises ValueError on a bad entry."""
+SOURCES_HEADER = """\
+# News feeds for this sector's fetch step. Checked by `make sector-check` and `make sources`.
+# name: display name. url: RSS/Atom feed. lang: ar | en. region: saudi | gulf | global.
+# weight: 1-3 (higher wins when two feeds carry the same story).
+# active: false skips the feed.
+# Every item must also pass keep_keywords / drop_keywords in sector.yaml.
+"""
+SOURCE_FIELDS = {f.name for f in fields(Source)}
+
+
+def load_sources(path: Path) -> list[Source]:
+    """Read and validate a sources.yaml. Raises ValueError on a bad entry."""
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or []
     sources: list[Source] = []
     seen: set[str] = set()
     for i, entry in enumerate(raw):
+        unknown = sorted(set(entry) - SOURCE_FIELDS)
+        if unknown:
+            raise ValueError(f"{path.name} entry {i}: unknown fields {', '.join(unknown)}")
         src = Source(**entry)
-        where = f"sources.yaml entry {i} ({src.name})"
+        where = f"{path.name} entry {i} ({src.name})"
         if src.lang not in LANGS:
             raise ValueError(f"{where}: lang must be one of {sorted(LANGS)}")
         if src.region not in REGIONS:
@@ -140,3 +152,32 @@ def make_client() -> httpx.Client:
 def window_for_google(start_utc: datetime, end_utc: datetime) -> tuple[date, date]:
     """Whole-day bounds for Google's after:/before: (a day of slack each side; we filter later)."""
     return (start_utc - timedelta(days=1)).date(), (end_utc + timedelta(days=1)).date()
+
+
+# ---------- outlet countries (agent/outlets.yaml, shared by every sector) ----------
+
+
+def outlet_key(name: str) -> str:
+    return " ".join(fold_arabic(name).lower().split())
+
+
+def load_outlets(path: Path = OUTLETS_FILE) -> dict[str, str]:
+    """{folded outlet name: 2-letter country code}. Raises ValueError on a bad file."""
+    if not path.exists():
+        return {}
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    out: dict[str, str] = {}
+    for code, names in raw.items():
+        if not (isinstance(code, str) and len(code) == 2 and isinstance(names, list)):
+            raise ValueError(f"{path.name}: '{code}' must be a 2-letter code with a list of names")
+        for name in names:
+            key = outlet_key(str(name))
+            if key in out and out[key] != code.upper():
+                raise ValueError(f"{path.name}: '{name}' is listed under {out[key]} and {code}")
+            out[key] = code.upper()
+    return out
+
+
+def outlets_version(path: Path = OUTLETS_FILE) -> str:
+    """Changes when outlets.yaml changes, so cached scores are redone."""
+    return hashlib.sha1(path.read_bytes()).hexdigest()[:8] if path.exists() else "none"

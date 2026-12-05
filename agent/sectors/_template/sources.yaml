@@ -1,0 +1,16 @@
+# News feeds for this sector's fetch step. Checked by `make sector-check` and `make sources`.
+# name: display name. url: RSS/Atom feed. lang: ar | en. region: saudi | gulf | global.
+# weight: 1-3 (higher wins when two feeds carry the same story).
+# active: false skips the feed.
+# Every item must also pass keep_keywords / drop_keywords in sector.yaml.
+#
+# Aim for at least 30 working feeds: Saudi and Gulf outlets and regulators, global outlets, and
+# Google News RSS searches in Arabic and English, for example:
+#
+# - name: 'Google News AR: <search>'
+#   url: https://news.google.com/rss/search?q=<url-encoded words>%20when%3A7d&hl=ar&gl=SA&ceid=SA:ar
+#   lang: ar
+#   region: saudi
+#   weight: 2
+
+[]

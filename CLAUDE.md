@@ -17,6 +17,7 @@ A free weekly newsletter and website that explains the week's 3 most important c
 - Never copy photos from news articles. Use only our generated cards and our own meme templates.
 - Arabic is the default language. Arabic pages and emails use dir="rtl" lang="ar".
 - Never commit secrets. Settings come from .env (agent) and wrangler secrets (site).
+- No sector-specific words in agent/newsinsimple/ or agent/prompts/: they belong in agent/sectors/<id>/.
 
 ## Stack
 - agent/: Python 3.12, uv, feedparser, trafilatura, httpx, Pillow, arabic-reshaper, python-bidi, Jinja2, FastAPI + HTMX (review app), SQLite at data/pipeline.db
@@ -26,26 +27,46 @@ A free weekly newsletter and website that explains the week's 3 most important c
 - CI: GitHub Actions (ruff + pytest for agent, astro check + build for site, deploy on main)
 
 ## Layout
-- agent/newsinsimple/: sources.py, fetch.py, rank.py, fulltext.py, ollama.py, write.py, checks.py, cards.py, build_email.py, review_app.py, publish.py, send.py, db.py, config.py
-- agent/prompts/: rank.txt, triage.txt, same_story.txt, write_ar.txt, write_en.txt, intro_meme.txt, factcheck.txt, style_ar.md, style_en.md
-- agent/sources.yaml: news feeds (name, url, lang, region, weight)
+- agent/newsinsimple/ (the engine, same for every sector): sector.py, topic.py, sources.py, fetch.py, rank.py, fulltext.py, ollama.py, write.py, checks.py, cards.py, build_email.py, review_app.py, publish.py, send.py, db.py, config.py, doctor.py, sector_check.py
+- agent/prompts/ (shared templates with {{placeholders}}): rank.txt, triage.txt, same_story.txt, country_check.txt, write_ar.txt, write_en.txt, intro_meme.txt, factcheck.txt, style_ar.md, style_en.md
+- agent/sectors/<id>/ (one sector pack): sector.yaml, sources.yaml, prompts/, brand.yaml, memes/, style_ar.md, style_en.md
+- agent/sectors/_template/: blank, commented pack copied by make new-sector; agent/sectors/default.txt: default sector id
+- agent/outlets.yaml: country of news outlets (shared by all sectors)
+- agent/scripts/: test_sources.py (make sources), migrate_to_sectors.py (one-off move of pre-sector data)
 - agent/templates/: email_ar.html.j2, email_en.html.j2
-- agent/assets/: fonts, meme templates; agent/brand.yaml: colors
+- agent/assets/: fonts
 - site/src/content/issues/{ar,en}/<slug>.md and site/public/issues/<slug>/: published issues
 - site/migrations/: D1 SQL migrations
-- data/ (git-ignored): pipeline.db, output/<slug>/, backups/
+- data/ (git-ignored): <sector>/pipeline.db, <sector>/output/<slug>/, backups/
+
+## Sectors
+One engine runs any sector (cars now; later finance, AI and technology, and others). A new sector is a new folder, not a code change.
+- Engine: agent/newsinsimple/ and the shared prompts in agent/prompts/. Rule: no sector-specific words in agent/newsinsimple/ or agent/prompts/ (tests/test_sector.py checks this). Shared prompts get sector words through placeholders: {{sector_name_en}}, {{topic}}, {{audience}}, {{impact_definition}}, {{minor_definition}}, {{countries_in_scope}}, {{country_codes}}, {{countries_out_of_scope_hint}}, {{newsletter_name_en}}, {{sector_notes}}.
+- Sector pack: agent/sectors/<id>/
+  - sector.yaml: id, names (ar/en), newsletter names, topic, audience (ar/en), countries_in_scope, countries_out_of_scope_hint, keep_keywords and drop_keywords (ar/en), impact_definition, minor_update_definition, score_weights, max_non_gulf_picks, meme_templates, puzzle_theme. sector.py validates it and lists every problem at once. _template/sector.yaml explains each field and the keyword rules.
+  - sources.yaml: the sector's feeds.
+  - prompts/: only overrides. <prompt>_notes.txt (e.g. rank_notes.txt) is inserted at {{sector_notes}}; a file named like a shared prompt (rank.txt) replaces it.
+  - brand.yaml, memes/, style_ar.md, style_en.md: the sector's look and tone.
+- Active sector: SECTOR=<id> make variable or --sector flag on every command, else SECTOR in .env, else agent/sectors/default.txt (cars).
+- Data: each sector uses data/<sector>/pipeline.db and data/<sector>/output/; sectors never share a database.
+- Keyword filter: before triage, an item is dropped unless its title or summary matches a keep keyword; it is also dropped if its title matches a drop keyword.
+- Country cap: rank asks the model for the story's country; a story about a country outside countries_in_scope gets gulf_relevance 2 at most, even in Arabic. agent/outlets.yaml tells the model where Google News outlets are from. Shortlisted stories are scored with their opening paragraphs (cached in articles.lead). After picking, each pick's country is checked against its full text (prompts/country_check.txt); an out-of-scope pick is re-scored with the cap and the next story takes its place (logged as SWAP).
+- Scores: articles.scores_json holds only the latest rank run's scores (cleared at the start of each run); score_cache keeps every score by prompt/model version for reuse.
+- make new-sector ID=<id>: copy _template to agent/sectors/<id>/ and print next steps (or use /new-sector <id>).
+- make sector-check ID=<id>: validate sector.yaml, test every feed, dry-run fetch to count candidates that pass the keyword filter (targets: 30+ working feeds, 50+ candidates a week).
 
 ## Commands
 - make setup: install everything
-- make doctor: check Python, Node, Ollama, model and env vars
+- make doctor: show the active sector; check Python, Node, Ollama, model and env vars
 - make test: all tests
-- make fetch / make rank / make draft: run the pipeline (add WEEK=YYYY-MM-DD, the issue's Sunday, to rerun a past week)
-- make sources: check every feed (WRITE=1 marks feeds with 0 items active: false)
+- make fetch / make rank / make draft: run the pipeline (add WEEK=YYYY-MM-DD, the issue's Sunday, to rerun a past week; SECTOR=<id> for another sector)
+- make new-sector ID=<id> / make sector-check ID=<id>: create and check a sector pack
+- make sources: check every feed of the active sector (WRITE=1 marks feeds with 0 items active: false)
 - make build: render cards and both emails for the latest draft
 - make review: start the review app at http://127.0.0.1:8000
 - make send SLUG=YYYY-MM-DD (add TEST=1 to send only to TEST_RECIPIENTS)
 - make site-dev / make site-deploy
-- make backup: export D1 subscribers and copy pipeline.db
+- make backup: export D1 subscribers and copy the sector's pipeline.db
 
 ## Conventions
 - Issue slug = the Sunday send date, YYYY-MM-DD. Issue numbers count up from 1.

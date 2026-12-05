@@ -1,0 +1,65 @@
+# Sector pack: cars. The engine reads this file; see _template/sector.yaml for what each field means.
+id: cars
+name_ar: السيارات
+name_en: Cars
+newsletter_name_ar: الأخبار ببساطة
+newsletter_name_en: News In Simple
+topic: cars, driving, roads and traffic rules, fuel, or the car industry
+
+audience:
+  ar: القراء العاديون في السعودية والخليج الذين يشترون السيارات ويقودونها
+  en: ordinary readers in Saudi Arabia and the Gulf (GCC) who buy and drive cars
+
+countries_in_scope: [SA, AE, KW, QA, BH, OM]
+countries_out_of_scope_hint:
+  - Egypt (prices in جنيه, Cairo, the El Nasr (النصر) car factory, outlets such as مصراوي, الأهرام, المصري اليوم, القاهرة 24, مبتدا)
+  - Jordan (fuel prices for البنزين والسولار والكاز set monthly in فلس, Amman, outlets such as الأنباط, رؤيا, المملكة, موتري الأردن)
+  - Iraq, Syria, Lebanon, Morocco and Algeria
+
+# Matching rules (whole words, Arabic prefixes, "*" and "re:") are explained in _template/sector.yaml.
+keep_keywords:
+  ar: [سيار*, مركبة, مركبات, مرور*, بنزين, ديزل, سولار, وقود, محروقات, رخصة القيادة, رخص القيادة,
+       رخصة قيادة, الشحن الكهربائي, محطات الشحن, شاحن*, بطاري*, استدعاء, ساهر, حافلة, حافلات,
+       دراجة نارية, دراجات نارية, تاكسي, قطع الغيار, الفحص الدوري, هيئة النقل, حركة السير,
+       تويوتا, لكزس, هيونداي, هونداي, كيا, نيسان, إنفينيتي, لوسد, تسلا, بي واي دي, جيلي, شيري,
+       جيتور, مرسيدس, بي إم دبليو, بي ام دبليو, أودي, فولكس فاجن, فولكسفاجن, بورشه, بورش, فورد,
+       شيفروليه, شفروليه, جي إم سي, جي ام سي, كاديلاك, جيب, هوندا, مازدا, ميتسوبيشي, سوزوكي,
+       سوبارو, إيسوزو, شانجان, هافال, جريت وول, إم جي, ام جي, هونشي, إكسيد, زيكر, إكس بنج,
+       لاند روفر, رنج روفر, جاكوار, بنتلي, رولز رويس, فيراري, لامبورغيني, لامبورجيني, مازيراتي,
+       ماكلارين, أستون مارتن, بوجاتي, رينو, بيجو, ستروين, سيتروين, جينيسيس, بولستار, فولفو,
+       ديبال, أفاتر, أومودا, جايكو, ليب موتور, سير, لوسيد, داتسون, ددسن, داسيا, فورثينج, آيكار,
+       جي إيه سي, موتورز, سيدان, هجين*, جازولين, محرك, القير, حزام الأمان, سائق*, الطرق السريعة,
+       طريق سريع]
+  en: [car, auto, automotive, automaker, carmaker, vehicle, EV, electric vehicle, hybrid, plug-in,
+       motoring, motorist, driver, driving, driving licence, driving license, traffic, road safety,
+       highway, petrol, gasoline, diesel, fuel, charging, charger, battery, batteries, recall,
+       dealership, dealer, showroom, SUV, sedan, pickup, truck, taxi, robotaxi, ride-hailing, Uber,
+       Careem, motorcycle, spare parts, tyre, speed camera, Saher, Najm,
+       Tesla, Toyota, Lexus, Hyundai, Kia, Nissan, Infiniti, Lucid, Ceer, BYD, Geely, Mercedes,
+       BMW, Audi, Volkswagen, VW, Porsche, Ford, Chevrolet, GMC, Cadillac, Jeep, Honda, Mazda,
+       Mitsubishi, Suzuki, Subaru, Isuzu, Chery, Jetour, Changan, Haval, GWM, Great Wall, MG,
+       Hongqi, Exeed, Zeekr, Xpeng, Nio, Li Auto, Polestar, Volvo, Land Rover, Range Rover, Jaguar,
+       JLR, Bentley, Rolls-Royce, Ferrari, Lamborghini, Maserati, McLaren, Aston Martin, Bugatti,
+       Renault, Peugeot, Citroen, Stellantis, Rivian, Genesis, Lynk, Leapmotor, Avatr, Deepal,
+       Omoda, Jaecoo, GAC, Dongfeng, Waymo, Acura, Fiat, Dacia, Datsun, Forthing, iCaur, Arcfox,
+       BAIC, Freelander, Motors, mobility, parking, toll, road, RTA]
+
+# Noise that car feeds carry: games, motorsport results, crime and celebrity stories.
+drop_keywords:
+  ar: [لعبة, ألعاب الفيديو, بلايستيشن, جي تي إيه, فورمولا, موتو جي بي, جريمة, قتل, جثة,
+       جثمان, مسلسل, فنان*, مباراة, حظك اليوم]
+  en: [GTA, Grand Theft Auto, video game, PlayStation, Xbox, Formula 1, Formula One, F1, Formula E,
+       MotoGP, NASCAR, IndyCar, horoscope, celebrity, murder, obituary]
+
+impact_definition: how much it changes things for car buyers and drivers, such as prices, safety and recalls, important new launches, EVs and charging, laws, fines and regulation, and fuel.
+minor_update_definition: it is only a minor trim, colour, special edition, small facelift or spec update of an existing model, with no wider impact
+
+score_weights:
+  gulf_relevance: 2
+  impact: 1
+  novelty: 1
+  simplicity: 1
+max_non_gulf_picks: 2
+
+meme_templates: []  # ids of images in memes/ (added in Phase 3)
+puzzle_theme: Mishwar, a weekly route puzzle across Gulf roads, cities and landmarks

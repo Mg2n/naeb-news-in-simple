@@ -7,22 +7,27 @@ AGENT := cd agent && uv run
 WEEK ?=
 SLUG ?=
 TEST ?=
+ID ?=
+# Sector pack in agent/sectors/<id>/. Empty: SECTOR from .env, else agent/sectors/default.txt.
+SECTOR ?=
+SECTOR_ARG := $(if $(SECTOR),--sector $(SECTOR))
 
-.PHONY: help setup doctor test lint fetch rank sources draft build review send backup site-dev site-deploy
+.PHONY: help setup doctor test lint fetch rank sources draft build review send backup \
+	new-sector sector-check site-dev site-deploy
 
-help: ## Show this help
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-12s %s\n", $$1, $$2}'
+help: ## Show this help (add SECTOR=<id> to any pipeline command)
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-13s %s\n", $$1, $$2}'
 
 setup: ## Install agent (uv) and site (npm) dependencies, create data/ and .env
 	cd agent && uv sync
 	cd site && npm install
-	mkdir -p data/output data/backups
+	mkdir -p data/backups
 	@test -f .env || { cp .env.example .env && echo "Created .env from .env.example: fill it in."; }
-	$(AGENT) python -m newsinsimple.db
+	$(AGENT) python -m newsinsimple.db $(SECTOR_ARG)
 
-doctor: ## Check Python, uv, Node, Ollama, the model and env vars
+doctor: ## Check the active sector, Python, uv, Node, Ollama, the model and env vars
 	@command -v uv >/dev/null || { echo "FAIL  uv                           not found (brew install uv)"; exit 1; }
-	@$(AGENT) python -m newsinsimple.doctor
+	@$(AGENT) python -m newsinsimple.doctor $(SECTOR_ARG)
 
 test: ## Lint and test the agent, type-check the site
 	$(AGENT) ruff check .
@@ -38,13 +43,22 @@ lint: ## Auto-fix and format agent code
 WEEK_ARG := $(if $(WEEK),--week $(WEEK))
 
 fetch: ## Fetch news from sources (WEEK=YYYY-MM-DD to rerun a past week)
-	$(AGENT) python -m newsinsimple.fetch $(WEEK_ARG)
+	$(AGENT) python -m newsinsimple.fetch $(WEEK_ARG) $(SECTOR_ARG)
 
 rank: ## Rank articles and pick the top 3 (WEEK=YYYY-MM-DD)
-	$(AGENT) python -m newsinsimple.rank $(WEEK_ARG)
+	$(AGENT) python -m newsinsimple.rank $(WEEK_ARG) $(SECTOR_ARG)
 
-sources: ## Check every feed in sources.yaml (WRITE=1 marks dead feeds inactive)
-	$(AGENT) python scripts/test_sources.py $(if $(WRITE),--write)
+sources: ## Check every feed in the sector's sources.yaml (WRITE=1 marks dead feeds inactive)
+	$(AGENT) python scripts/test_sources.py $(if $(WRITE),--write) $(SECTOR_ARG)
+
+# Sector packs (agent/sectors/<id>/)
+new-sector: ## Create agent/sectors/ID/ from the template: ID=<id>
+	@test -n "$(ID)" || { echo "Usage: make new-sector ID=<id>   (e.g. finance, ai-tech)"; exit 1; }
+	@$(AGENT) python -m newsinsimple.sector new $(ID)
+
+sector-check: ## Validate a sector pack, test its feeds, dry-run fetch: ID=<id>
+	@test -n "$(ID)$(SECTOR)" || { echo "Usage: make sector-check ID=<id>"; exit 1; }
+	@$(AGENT) python -m newsinsimple.sector_check --sector $(or $(ID),$(SECTOR))
 
 # Later phases: they fail loudly until built.
 draft: ## Write the Arabic and English editions (WEEK=YYYY-MM-DD)
@@ -60,11 +74,8 @@ send: ## Send an approved issue: SLUG=YYYY-MM-DD [TEST=1]
 	@test -n "$(SLUG)" || { echo "Usage: make send SLUG=YYYY-MM-DD [TEST=1]"; exit 1; }
 	@echo "make send: not built yet (Phase 5)"; exit 1
 
-backup: ## Copy pipeline.db to data/backups/ (D1 subscriber export comes in Phase 6)
-	@mkdir -p data/backups
-	@test -f data/pipeline.db || { echo "No data/pipeline.db yet: run make setup"; exit 1; }
-	sqlite3 data/pipeline.db ".backup data/backups/pipeline-$$(date +%Y%m%d-%H%M%S).db"
-	@ls -1t data/backups | head -1
+backup: ## Copy the sector's pipeline.db to data/backups/ (D1 export comes in Phase 6)
+	@$(AGENT) python -m newsinsimple.db --backup $(SECTOR_ARG)
 
 site-dev: ## Run the website locally
 	cd site && npm run dev

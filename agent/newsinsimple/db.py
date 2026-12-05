@@ -1,11 +1,14 @@
-"""SQLite pipeline database at data/pipeline.db."""
+"""SQLite pipeline database. Each sector has its own: data/<sector>/pipeline.db."""
 
 from __future__ import annotations
 
+import argparse
 import sqlite3
+import sys
+from datetime import datetime
 from pathlib import Path
 
-from newsinsimple.config import DB_PATH
+from newsinsimple.config import DATA_DIR
 
 ARTICLES_DDL = """
 CREATE TABLE IF NOT EXISTS {name} (
@@ -17,6 +20,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     summary        TEXT,
     text           TEXT,
     text_source    TEXT CHECK (text_source IN ('full', 'summary')),
+    lead           TEXT,
     published_at   TEXT,
     lang           TEXT CHECK (lang IN ('ar', 'en')),
     publisher      TEXT,
@@ -26,7 +30,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     status         TEXT NOT NULL DEFAULT 'new'
                    CHECK (status IN ('new', 'candidate', 'fetched', 'duplicate', 'ranked',
                                      'rejected', 'picked', 'skipped')),
-    scores_json    TEXT,
+    scores_json    TEXT,  -- this run's scores only; cleared at the start of each rank run
     score_total    REAL,
     fetched_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
@@ -48,6 +52,15 @@ CREATE TABLE IF NOT EXISTS sources (
 CREATE INDEX IF NOT EXISTS idx_articles_published ON articles(published_at);
 CREATE INDEX IF NOT EXISTS idx_articles_text_hash ON articles(text_hash);
 CREATE INDEX IF NOT EXISTS idx_articles_week ON articles(week, status);
+
+-- Every score the model gave, by prompt/model version, so a rerun can reuse it.
+CREATE TABLE IF NOT EXISTS score_cache (
+    article_id   INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+    cache_key    TEXT NOT NULL,
+    scores_json  TEXT NOT NULL,
+    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    PRIMARY KEY (article_id, cache_key)
+);
 
 CREATE TABLE IF NOT EXISTS runs (
     id           INTEGER PRIMARY KEY,
@@ -108,7 +121,7 @@ CREATE TABLE IF NOT EXISTS sends (
 SCHEMA = _SCHEMA.replace("{articles}", ARTICLES_DDL.replace("{name}", "articles"))
 
 
-def connect(path: Path = DB_PATH) -> sqlite3.Connection:
+def connect(path: Path) -> sqlite3.Connection:
     """Open the database, creating the file, folder and tables if needed."""
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
@@ -123,7 +136,19 @@ def init_db(conn: sqlite3.Connection) -> None:
     """Create all tables. Safe to run more than once."""
     _migrate_articles(conn)
     conn.executescript(SCHEMA)
+    _add_columns(conn)
     conn.commit()
+
+
+# Columns added after a table was first created: (table, column, type).
+ADDED_COLUMNS = (("articles", "lead", "TEXT"),)
+
+
+def _add_columns(conn: sqlite3.Connection) -> None:
+    for table, column, kind in ADDED_COLUMNS:
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in have:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 
 
 def _migrate_articles(conn: sqlite3.Connection) -> None:
@@ -145,7 +170,43 @@ def _migrate_articles(conn: sqlite3.Connection) -> None:
         conn.execute("PRAGMA foreign_keys = ON")
 
 
-if __name__ == "__main__":
-    with connect() as c:
+def backup(db_path: Path, dest_dir: Path, label: str) -> Path:
+    """Copy a live database (WAL included) to dest_dir/<label>-pipeline-<time>.db."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / f"{label}-pipeline-{datetime.now():%Y%m%d-%H%M%S}.db"
+    src = sqlite3.connect(db_path)
+    try:
+        with sqlite3.connect(dest) as out:
+            src.backup(out)
+    finally:
+        src.close()
+    return dest
+
+
+def main(argv: list[str] | None = None) -> int:
+    from newsinsimple.sector import SectorError, load_active
+
+    ap = argparse.ArgumentParser(description="Create or back up a sector's pipeline database.")
+    ap.add_argument("--sector", help="sector id (default: SECTOR from .env)")
+    ap.add_argument("--backup", action="store_true", help="copy it to data/backups/")
+    args = ap.parse_args(argv)
+    try:
+        sector = load_active(args.sector)
+    except SectorError as e:
+        print(f"ERROR {e}", file=sys.stderr)
+        return 2
+    if args.backup:
+        if not sector.db_path.exists():
+            print(f"No {sector.db_path} yet: run make fetch SECTOR={sector.id}", file=sys.stderr)
+            return 1
+        print(backup(sector.db_path, DATA_DIR / "backups", sector.id))
+        return 0
+    sector.output_dir.mkdir(parents=True, exist_ok=True)
+    with connect(sector.db_path) as c:
         names = [r["name"] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")]
-    print(f"{DB_PATH}: {', '.join(names)}")
+    print(f"{sector.db_path}: {', '.join(names)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

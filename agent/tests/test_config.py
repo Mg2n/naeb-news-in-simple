@@ -4,7 +4,7 @@ import pytest
 
 from newsinsimple.config import REQUIRED_VARS, load_settings
 
-OPTIONAL_VARS = ("OLLAMA_URL", "OLLAMA_MODEL", "DAILY_CAP", "TEST_RECIPIENTS", "TIMEZONE")
+OPTIONAL_VARS = ("OLLAMA_URL", "OLLAMA_MODEL", "DAILY_CAP", "TEST_RECIPIENTS", "TIMEZONE", "SECTOR")
 ALL_VARS = (*REQUIRED_VARS, *OPTIONAL_VARS)
 
 
@@ -21,6 +21,7 @@ def test_defaults_when_env_empty(tmp_path: Path) -> None:
     assert s.daily_cap == 300
     assert s.timezone == "Asia/Riyadh"
     assert s.test_recipients == []
+    assert s.sector == ""
     assert s.missing() == list(REQUIRED_VARS)
 
 

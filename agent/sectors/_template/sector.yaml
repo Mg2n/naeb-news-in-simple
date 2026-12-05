@@ -1,0 +1,50 @@
+# Sector pack settings. `make new-sector ID=<id>` copies this folder to agent/sectors/<id>/.
+# Fill every field, then run `make sector-check ID=<id>`: it lists anything missing or wrong.
+# Write for readers in Saudi Arabia and the Gulf. Shared prompts in agent/prompts/ use these
+# values through placeholders such as {{sector_name_en}}, {{audience}}, {{impact_definition}}.
+
+id: ""                    # set by make new-sector; must equal the folder name
+name_ar: ""               # sector name in Arabic, e.g. السيارات
+name_en: ""               # sector name in English, e.g. Cars
+newsletter_name_ar: ""    # the newsletter's Arabic name
+newsletter_name_en: ""    # the newsletter's English name
+topic: ""                 # one line: what is on topic, e.g. "cars, driving, fuel or the car industry"
+
+audience:                 # who reads it, one line per language
+  ar: ""
+  en: ""
+
+countries_in_scope: [SA, AE, KW, QA, BH, OM]   # 2-letter codes; a story about any other country
+                                               # gets gulf_relevance 2 at most
+countries_out_of_scope_hint: []   # where off-scope Arabic news usually comes from, with clues the
+                                  # model can spot (currency, cities, outlets), e.g.
+                                  # - Egypt (prices in جنيه, Cairo, outlets such as مصراوي)
+
+# Keyword filter, applied to every item's title and summary before ranking.
+# An item is kept only if it matches at least one keep keyword and no drop keyword.
+# keep_keywords are checked against the title and summary; drop_keywords against the title only.
+# Rules: whole words, case ignored. English plurals (s, es) match automatically.
+# Arabic words may carry the prefixes و ف ب ل ك ال (so سيارة matches والسيارة); hamza forms,
+# ة/ه and ى/ي count as the same letter. End a keyword with * to match words that start with it
+# (سيار* matches السيارات). Start it with re: for a raw regular expression.
+keep_keywords:
+  ar: []
+  en: []
+drop_keywords:            # sure noise for this sector (games, crime, celebrity ...). May be empty.
+  ar: []
+  en: []
+
+impact_definition: ""        # what "impact" means for these readers, one sentence: "how much it
+                             # changes things for ...: prices, safety, rules ..."
+minor_update_definition: ""  # completes "true if ...": stories too small to cover, e.g. "it is only
+                             # a minor trim, colour or special edition of an existing model"
+
+score_weights:            # whole numbers 0-5; total = sum of weight x score
+  gulf_relevance: 2
+  impact: 1
+  novelty: 1
+  simplicity: 1
+max_non_gulf_picks: 2     # at most this many of the 3 picks may be non-Gulf stories
+
+meme_templates: []        # ids of meme images in memes/
+puzzle_theme: ""          # theme for the weekly puzzle that the issue links to

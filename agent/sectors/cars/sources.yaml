@@ -1,15 +1,14 @@
-# News feeds for the fetch step. Checked by scripts/test_sources.py (--write marks dead feeds).
+# News feeds for this sector's fetch step. Checked by `make sector-check` and `make sources`.
 # name: display name. url: RSS/Atom feed. lang: ar | en. region: saudi | gulf | global.
 # weight: 1-3 (higher wins when two feeds carry the same story).
-# cars_only: true for general outlets; fetch keeps only items that mention a car keyword.
 # active: false skips the feed.
+# Every item must also pass keep_keywords / drop_keywords in sector.yaml.
 
 - name: Arab News
   url: https://www.arabnews.com/rss.xml
   lang: en
   region: saudi
   weight: 2
-  cars_only: true
 
 - name: Arab News - cars (via Google News)
   url: https://news.google.com/rss/search?q=site%3Aarabnews.com%20car%20OR%20cars%20OR%20EV%20OR%20automotive%20when%3A7d&hl=en-US&gl=US&ceid=US:en
@@ -22,21 +21,18 @@
   lang: en
   region: saudi
   weight: 2
-  cars_only: true
 
 - name: Argaam (English)
   url: https://www.argaam.com/en/rss/ho-main-news?sectionid=1524
   lang: en
   region: saudi
   weight: 2
-  cars_only: true
 
 - name: Argaam (Arabic)
   url: https://www.argaam.com/ar/rss/ho-main-news?sectionid=1523
   lang: ar
   region: saudi
   weight: 2
-  cars_only: true
 
 - name: SPA - Saudi Press Agency (via Google News)
   url: https://news.google.com/rss/search?q=site%3Aspa.gov.sa%20%D8%A7%D9%84%D8%B3%D9%8A%D8%A7%D8%B1%D8%A7%D8%AA%20when%3A7d&hl=ar&gl=SA&ceid=SA:ar
@@ -49,21 +45,18 @@
   lang: ar
   region: saudi
   weight: 2
-  cars_only: true
 
 - name: Asharq Al-Awsat (English)
   url: https://english.aawsat.com/feed
   lang: en
   region: saudi
   weight: 2
-  cars_only: true
 
 - name: Arabian Business
   url: https://www.arabianbusiness.com/feed
   lang: en
   region: gulf
   weight: 2
-  cars_only: true
 
 - name: Gulf News - Motoring (via Google News)
   url: https://news.google.com/rss/search?q=site%3Agulfnews.com%20motoring%20when%3A7d&hl=en-US&gl=US&ceid=US:en
@@ -112,7 +105,6 @@
   lang: ar
   region: gulf
   weight: 1
-  cars_only: true
 
 - name: ArabGT
   url: https://www.arabgt.com/feed
@@ -138,7 +130,6 @@
   lang: en
   region: gulf
   weight: 2
-  cars_only: true
 
 - name: DriveArabia
   url: https://www.drivearabia.com/feed/

@@ -1,0 +1,13 @@
+Read this news story and say where it happens and whose people it affects.
+
+Give the 2-letter country code (SA, AE, KW, QA, BH, OM, EG, JO, US, CN, DE ...), or GLOBAL if it is not about one country.
+- Use the country where the event happens: a recall in the United States is US, even if a Saudi outlet reports it and the products are also sold in the Gulf.
+- Not where a company is from: a Chinese company opening in Saudi Arabia is SA.
+- Use GLOBAL only for a story that really covers many countries at once (a worldwide recall, a global price change).
+
+Title: {{title}}
+
+Text:
+{{text}}
+
+Reply with JSON only: {"country": "..."}

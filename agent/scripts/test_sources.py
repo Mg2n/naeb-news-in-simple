@@ -1,8 +1,9 @@
-"""Fetch every feed in sources.yaml and report item count and newest date.
+"""Fetch every feed in a sector's sources.yaml and report item count and newest date.
 
-uv run python scripts/test_sources.py           # report only
-uv run python scripts/test_sources.py --write   # also set active: false on feeds with 0 items
-                                                # (and active: true on feeds that work again)
+uv run python scripts/test_sources.py                 # active sector, report only
+uv run python scripts/test_sources.py --sector ID     # another sector
+uv run python scripts/test_sources.py --write         # also set active: false on feeds with 0
+                                                      # items (and true on feeds that work again)
 """
 
 from __future__ import annotations
@@ -18,22 +19,15 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # run from anywhere
 
+from newsinsimple.sector import SectorError, load_active  # noqa: E402
 from newsinsimple.sources import (  # noqa: E402
-    SOURCES_FILE,
+    SOURCES_HEADER,
     Source,
     download_feed,
     load_sources,
     make_client,
     parse_feed,
 )
-
-HEADER = """\
-# News feeds for the fetch step. Checked by scripts/test_sources.py (--write marks dead feeds).
-# name: display name. url: RSS/Atom feed. lang: ar | en. region: saudi | gulf | global.
-# weight: 1-3 (higher wins when two feeds carry the same story).
-# cars_only: true for general outlets; fetch keeps only items that mention a car keyword.
-# active: false skips the feed.
-"""
 
 
 def probe(source: Source) -> tuple[Source, int, datetime | None, str]:
@@ -46,26 +40,31 @@ def probe(source: Source) -> tuple[Source, int, datetime | None, str]:
     return source, len(items), max(dates) if dates else None, ""
 
 
-def write_yaml(sources: list[Source], working: dict[str, bool]) -> None:
+def write_yaml(path: Path, sources: list[Source], working: dict[str, bool]) -> None:
     entries = []
     for s in sources:
         d = asdict(s)
         d["active"] = working[s.url]
-        if not d["cars_only"]:
-            del d["cars_only"]
         if d["active"]:
             del d["active"]
         entries.append(d)
     body = yaml.safe_dump(entries, allow_unicode=True, sort_keys=False, width=200)
-    SOURCES_FILE.write_text(HEADER + "\n" + body.replace("\n- ", "\n\n- "), encoding="utf-8")
+    path.write_text(SOURCES_HEADER + "\n" + body.replace("\n- ", "\n\n- "), encoding="utf-8")
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--write", action="store_true", help="mark feeds with 0 items inactive")
+    ap.add_argument("--sector", help="sector id (default: SECTOR from .env)")
     args = ap.parse_args()
+    try:
+        sector = load_active(args.sector)
+    except SectorError as e:
+        print(f"ERROR {e}", file=sys.stderr)
+        return 2
 
-    sources = load_sources()
+    print(f"Sector {sector.id}: {sector.sources_file}")
+    sources = load_sources(sector.sources_file)
     with ThreadPoolExecutor(max_workers=12) as pool:
         results = list(pool.map(probe, sources))
 
@@ -86,8 +85,8 @@ def main() -> int:
     live = len(sources) - len(dead)
     print(f"\n{live}/{len(sources)} feeds returned items. 0 items: {', '.join(dead) or 'none'}")
     if args.write:
-        write_yaml(sources, working)
-        print(f"Updated {SOURCES_FILE} ({len(dead)} marked inactive).")
+        write_yaml(sector.sources_file, sources, working)
+        print(f"Updated {sector.sources_file} ({len(dead)} marked inactive).")
     return 0
 
 

@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from newsinsimple.sector import SECTORS_DIR
 from newsinsimple.sources import Source, load_sources, parse_feed, strip_publisher_suffix
 
 RSS = b"""<?xml version="1.0"?><rss version="2.0"><channel><title>t</title>
@@ -12,8 +13,8 @@ RSS = b"""<?xml version="1.0"?><rss version="2.0"><channel><title>t</title>
 </channel></rss>"""
 
 
-def test_real_sources_file_is_valid_and_big_enough() -> None:
-    sources = load_sources()
+def test_cars_sources_file_is_valid_and_big_enough() -> None:
+    sources = load_sources(SECTORS_DIR / "cars" / "sources.yaml")
     assert len(sources) >= 30
     assert {s.lang for s in sources} == {"ar", "en"}
     assert {s.region for s in sources} == {"saudi", "gulf", "global"}

@@ -8,19 +8,20 @@ from newsinsimple.fetch import (
     Window,
     dedupe,
     filter_items,
-    is_about_cars,
     normalize_title,
     normalize_url,
     week_window,
 )
+from newsinsimple.sector import Sector
 from newsinsimple.sources import FeedItem, Source, google_news_window
+from newsinsimple.topic import TopicFilter
 
 RIYADH = ZoneInfo("Asia/Riyadh")
 NOW = datetime(2026, 12, 3, 21, 0, tzinfo=RIYADH)  # a Thursday, 21:00 Riyadh
 
 GULF = Source("Gulf Motors", "https://gulf.example/feed", "en", "gulf", 3)
 GLOBAL = Source("Global Cars", "https://global.example/feed", "en", "global", 1)
-GENERAL = Source("Daily", "https://daily.example/feed", "en", "saudi", 2, cars_only=True)
+GENERAL = Source("Daily", "https://daily.example/feed", "en", "saudi", 2)
 GOOGLE = Source("GN", "https://news.google.com/rss/search?q=cars+when:7d", "en", "saudi", 2)
 
 
@@ -105,23 +106,29 @@ def test_filter_drops_items_without_link_or_date() -> None:
     assert dropped == {"no link": 1, "no date": 1}
 
 
-def test_cars_only_sources_keep_car_stories() -> None:
+def test_keyword_filter_applies_to_every_feed(cars: Sector) -> None:
     w = Window("2026-12-06", NOW - timedelta(days=7), NOW, past=False)
     raw = [
         (GENERAL, feed_item("Saudi stocks close higher")),
         (GENERAL, feed_item("New EV charging stations open in Riyadh")),
         (GENERAL, feed_item("ارتفاع أسعار السيارات المستعملة")),
-        (GULF, feed_item("Saudi stocks close higher again")),  # car feed: no keyword check
+        (GULF, feed_item("Saudi stocks close higher again")),  # a sector feed is filtered too
+        (GULF, feed_item("Lewis Hamilton wins F1 race in Qatar")),
+        (GULF, feed_item("Stocks up", summary="<p>Lucid opens plant</p>")),  # summary counts
     ]
-    kept, dropped = filter_items(raw, w)
-    assert len(kept) == 3
-    assert dropped == {"not about cars (general outlet)": 1}
+    kept, dropped = filter_items(raw, w, TopicFilter.for_sector(cars))
+    assert [k.title for k in kept] == [
+        "New EV charging stations open in Riyadh",
+        "ارتفاع أسعار السيارات المستعملة",
+        "Stocks up",
+    ]
+    assert dropped == {"no keep keyword": 2, "matches a drop keyword": 1}
 
 
-def test_car_keywords_need_whole_words() -> None:
-    assert is_about_cars("Every career matters", "") is False
-    assert is_about_cars("Lucid opens plant", "") is True
-    assert is_about_cars("مخالفات المرور الجديدة", "") is True
+def test_no_topic_filter_keeps_everything() -> None:
+    w = Window("2026-12-06", NOW - timedelta(days=7), NOW, past=False)
+    kept, _ = filter_items([(GENERAL, feed_item("Saudi stocks close higher"))], w)
+    assert len(kept) == 1
 
 
 def test_google_news_summary_is_dropped() -> None:

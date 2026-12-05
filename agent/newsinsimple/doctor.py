@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import re
 import shutil
 import subprocess
@@ -11,10 +12,11 @@ from dataclasses import dataclass
 
 import httpx
 
-from newsinsimple.config import ENV_FILE, REQUIRED_VARS, Settings, load_settings
+from newsinsimple.config import ENV_FILE, REPO_ROOT, REQUIRED_VARS, Settings, load_settings
+from newsinsimple.sector import SectorError, active_sector_id, load_sector
 
 MIN_NODE = (22, 23)  # Astro 7 needs Node >= 22.23
-TEST_PROMPT = "In about 100 words, explain what a car's timing belt does. Plain English, no lists."
+TEST_PROMPT = "In about 100 words, explain what a weekly newsletter is. Plain English, no lists."
 
 
 @dataclass
@@ -110,12 +112,32 @@ def check_env(s: Settings) -> list[Check]:
     checks.append(Check(True, "env OLLAMA_MODEL", s.ollama_model))
     checks.append(Check(s.daily_cap > 0, "env DAILY_CAP", str(s.daily_cap)))
     checks.append(Check(True, "env TIMEZONE", s.timezone))
+    checks.append(Check(True, "env SECTOR", s.sector or "(not set: agent/sectors/default.txt)"))
     return checks
 
 
-def run_checks() -> list[Check]:
+def check_sector(sector_id: str | None = None) -> Check:
+    """The active sector (SECTOR / --sector / agent/sectors/default.txt) and whether it is valid."""
+    try:
+        sid = active_sector_id(sector_id)
+        sector = load_sector(sid)
+    except SectorError as e:
+        lines = str(e).splitlines()
+        detail = lines[0] + (
+            f" (+{len(lines) - 1} lines: make sector-check)" if len(lines) > 1 else ""
+        )
+        return Check(False, "Active sector", detail)
+    data = (
+        sector.data_dir.relative_to(REPO_ROOT)
+        if REPO_ROOT in sector.data_dir.parents
+        else sector.data_dir
+    )
+    return Check(True, "Active sector", f"{sector.id} ({sector.name_en}), data in {data}/")
+
+
+def run_checks(sector_id: str | None = None) -> list[Check]:
     s = load_settings()
-    checks = [check_python(), check_uv(), check_node()]
+    checks = [check_sector(sector_id), check_python(), check_uv(), check_node()]
     ollama, models = check_ollama(s)
     checks.append(ollama)
     if ollama.ok:
@@ -128,8 +150,11 @@ def run_checks() -> list[Check]:
     return checks
 
 
-def main() -> int:
-    checks = run_checks()
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--sector", help="sector id (default: SECTOR from .env)")
+    args = ap.parse_args(argv)
+    checks = run_checks(args.sector)
     for c in checks:
         print(f"{c.label:<4}  {c.name:<28} {c.detail}")
     counts = {label: sum(c.label == label for c in checks) for label in ("OK", "WARN", "FAIL")}

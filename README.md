@@ -25,12 +25,12 @@ make test
 | Path | What it is |
 |---|---|
 | `agent/` | Python agent: fetch, rank, write, check, cards, email, review app, publish, send |
-| `agent/prompts/` | All AI prompts, as text files |
-| `agent/sources.yaml` | News feeds |
+| `agent/prompts/` | Shared AI prompt templates, as text files (sector words come from placeholders) |
+| `agent/sectors/<id>/` | One sector pack: `sector.yaml`, `sources.yaml` (feeds), prompt notes, brand, memes. `cars` is the default; `make new-sector ID=<id>` adds one |
 | `site/` | Astro website (Cloudflare Workers): `/ar` (default) and `/en` |
 | `site/migrations/` | Cloudflare D1 SQL migrations (subscribers) |
-| `data/` | Git-ignored: `pipeline.db`, `output/`, `backups/` |
+| `data/` | Git-ignored: `<sector>/pipeline.db`, `<sector>/output/`, `backups/` |
 
 ## Commands
 
-Run `make help` for the full list. `make fetch` and `make rank` work (add `WEEK=YYYY-MM-DD`, the issue Sunday, to rerun a past week); `draft`, `build`, `review` and `send` come in later phases.
+Run `make help` for the full list. `make fetch` and `make rank` work (add `WEEK=YYYY-MM-DD`, the issue Sunday, to rerun a past week, and `SECTOR=<id>` for a sector other than the default); `draft`, `build`, `review` and `send` come in later phases.

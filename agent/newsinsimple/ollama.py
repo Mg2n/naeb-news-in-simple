@@ -12,6 +12,7 @@ from typing import Any, Protocol
 import httpx
 
 from newsinsimple.config import PROMPTS_DIR, Settings
+from newsinsimple.sector import Sector
 
 log = logging.getLogger("ollama")
 
@@ -76,20 +77,32 @@ def _strip_fences(text: str) -> str:
     return re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
 
 
-def load_prompt(name: str) -> str:
-    return (PROMPTS_DIR / name).read_text(encoding="utf-8")
+def load_prompt(name: str, sector: Sector) -> str:
+    """A prompt template with the sector's placeholders filled in.
+
+    agent/sectors/<id>/prompts/<name> replaces the shared agent/prompts/<name> when it exists.
+    Placeholders for each story ({{title}} ...) are left for render().
+    """
+    override = sector.prompts_dir / name
+    path = override if override.exists() else PROMPTS_DIR / name
+    text = path.read_text(encoding="utf-8")
+    return render(text, partial=True, **sector.prompt_values(name))
 
 
-def render(template: str, **values: object) -> str:
-    """Fill {{name}} placeholders. Unknown placeholders raise, so typos are caught."""
+def render(template: str, partial: bool = False, **values: object) -> str:
+    """Fill {{name}} placeholders. Unknown placeholders raise (so typos are caught),
+    unless partial=True, which leaves them for a later render."""
 
     def sub(m: re.Match[str]) -> str:
         key = m.group(1)
         if key not in values:
+            if partial:
+                return m.group(0)
             raise KeyError(f"prompt placeholder {{{{{key}}}}} has no value")
         return str(values[key])
 
-    return re.sub(r"\{\{(\w+)\}\}", sub, template)
+    filled = re.sub(r"\{\{(\w+)\}\}", sub, template)
+    return re.sub(r"\n{3,}", "\n\n", filled)  # an empty block leaves no gap
 
 
 def prompt_version(template: str) -> str:

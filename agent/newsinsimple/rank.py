@@ -1,11 +1,24 @@
 """Rank step: score this week's candidates with the local LLM and pick the top 3.
 
-    python -m newsinsimple.rank                    # this week
+    python -m newsinsimple.rank                    # this week, active sector
     python -m newsinsimple.rank --week 2026-11-29  # a past issue (its Sunday send date)
     python -m newsinsimple.rank --all              # score every candidate (slow), no triage
+    python -m newsinsimple.rank --sector ID        # another sector
 
-Two passes keep it fast on a laptop: a triage pass reads headlines in batches and marks
-which deserve a closer look; then each shortlisted story gets full scores (prompts/rank.txt).
+Steps:
+1. Drop candidates that fail the sector's keyword filter.
+2. Triage: read headlines in batches and mark which deserve a closer look.
+3. Fetch the opening paragraphs of each shortlisted story (cached in articles.lead), so the
+   model sees where a story happens, not only the headline.
+4. Score each shortlisted story (prompts/rank.txt). A story about a country outside the
+   sector's countries_in_scope gets gulf_relevance 2 at most.
+5. Pick the top 3, then check each pick's country against its full text
+   (prompts/country_check.txt); a pick that turns out to be about a country outside the scope
+   is re-scored with the cap and the next story takes its place.
+
+Words, weights and the countries in scope come from the sector pack
+(agent/sectors/<id>/sector.yaml). articles.scores_json holds only this run's scores; every
+score is also kept in score_cache, so a rerun with the same prompt and model reuses it.
 """
 
 from __future__ import annotations
@@ -16,10 +29,13 @@ import logging
 import sqlite3
 import sys
 import time
-from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
+from types import MappingProxyType
 from typing import Any
+from urllib.parse import unquote
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -27,7 +43,7 @@ import httpx
 from newsinsimple.config import load_settings
 from newsinsimple.db import connect
 from newsinsimple.fetch import week_window
-from newsinsimple.fulltext import download
+from newsinsimple.fulltext import FullText, download
 from newsinsimple.ollama import (
     LLM,
     InvalidReply,
@@ -37,30 +53,38 @@ from newsinsimple.ollama import (
     prompt_version,
     render,
 )
-from newsinsimple.sources import make_client
+from newsinsimple.sector import COUNTRY_NAMES, SCORE_KEYS, Sector, SectorError, load_active
+from newsinsimple.sources import load_outlets, make_client, outlet_key, outlets_version
+from newsinsimple.topic import TopicFilter
 
 log = logging.getLogger("rank")
 
-SCORE_KEYS = ("gulf_relevance", "impact", "novelty", "simplicity")
-WEIGHTS = {"gulf_relevance": 2, "impact": 1, "novelty": 1, "simplicity": 1}
-MAX_TOTAL = 5 * sum(WEIGHTS.values())  # 25
+DEFAULT_WEIGHTS: Mapping[str, int] = MappingProxyType(
+    {"gulf_relevance": 2, "impact": 1, "novelty": 1, "simplicity": 1}
+)
 GULF_MIN = 4  # gulf_relevance at or above this counts as a Gulf story
+OUT_OF_SCOPE_MAX = 2  # most gulf_relevance a story about a country outside the sector's scope gets
+GLOBAL = "GLOBAL"  # the model's country for a story that is not about one country
 TOP_N = 3
 MAX_OUTSIDE_GULF = 2
 SHORTLIST = 60  # stories that get full scores after triage
 TRIAGE_BATCH = 50
 TRIAGE_MAX_PICKS = 12
 SUMMARY_CHARS = 600
+LEAD_CHARS = 600  # opening paragraphs given to the scoring prompt
+CHECK_CHARS = 2500  # full text given to the country check of each pick
+NO_LEAD = "(could not be fetched: judge from the title and summary only)"
 
 SCORE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
+        "country": {"type": "string"},  # first, so the model decides it before gulf_relevance
         **{k: {"type": "integer", "minimum": 1, "maximum": 5} for k in SCORE_KEYS},
         "is_ad": {"type": "boolean"},
-        "is_minor_trim": {"type": "boolean"},
+        "is_minor": {"type": "boolean"},
         "reason": {"type": "string"},
     },
-    "required": [*SCORE_KEYS, "is_ad", "is_minor_trim", "reason"],
+    "required": ["country", *SCORE_KEYS, "is_ad", "is_minor", "reason"],
 }
 TRIAGE_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -79,6 +103,11 @@ TRIAGE_SCHEMA: dict[str, Any] = {
     },
     "required": ["picks"],
 }
+COUNTRY_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {"country": {"type": "string"}},
+    "required": ["country"],
+}
 SAME_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {"same": {"type": "boolean"}},
@@ -93,20 +122,23 @@ class Scores:
     novelty: int
     simplicity: int
     is_ad: bool
-    is_minor_trim: bool
+    is_minor: bool
     reason: str
+    country: str = GLOBAL
+    lead_used: bool = False  # False: scored from the headline and summary only
+    weights: Mapping[str, int] = field(default=DEFAULT_WEIGHTS, compare=False, repr=False)
 
     @property
     def total(self) -> int:
-        """Weighted total, 5 to 25. gulf_relevance counts double."""
-        return sum(getattr(self, k) * w for k, w in WEIGHTS.items())
+        """Weighted total (the sector's score_weights; default 2/1/1/1, so 5 to 25)."""
+        return sum(getattr(self, k) * w for k, w in self.weights.items())
 
     @property
     def rejected(self) -> str | None:
         if self.is_ad:
             return "ad"
-        if self.is_minor_trim:
-            return "minor trim"
+        if self.is_minor:
+            return "minor update"
         return None
 
     @property
@@ -127,6 +159,20 @@ class Article:
     weight: int
     coverage: int
     published_at: str
+    feed_url: str = ""
+    lead: str | None = None  # opening paragraphs; None when they could not be fetched
+
+
+def outlet_label(a: Article, outlets: Mapping[str, str] | None = None) -> str:
+    """Where the outlet is from, for the prompts. agent/outlets.yaml first. Otherwise the feed's
+    region, except for Google News searches without site:, which return outlets from any
+    country (an Egyptian site in a Saudi search), so their country is unknown."""
+    code = (outlets or {}).get(outlet_key(a.publisher))
+    if code:
+        return f"outlet in {COUNTRY_NAMES.get(code, code)} ({code})"
+    if "news.google.com" in a.feed_url and "site:" not in unquote(a.feed_url):
+        return "outlet country unknown"
+    return f"{a.region} outlet"
 
 
 @dataclass(frozen=True)
@@ -138,9 +184,34 @@ class Ranked:
 # ---------- parsing and scoring ----------
 
 
+_NAME_TO_CODE = {
+    **{name.removeprefix("the ").lower(): code for code, name in COUNTRY_NAMES.items()},
+    "ksa": "SA",
+    "usa": "US",
+    "uk": "GB",
+}
+# Regions, not countries: no cap (gulf_relevance stays as the model gave it).
+_REGIONS = {GLOBAL, "WORLD", "INTERNATIONAL", "NONE", "", "GCC", "GULF", "MENA", "MIDDLE EAST"}
+
+
+def parse_country(value: Any) -> str:
+    """A 2-letter code or GLOBAL. Accepts a few country names too. Raises InvalidReply."""
+    v = " ".join(str(value).split()).strip(" .")
+    if v.upper() in _REGIONS:
+        return GLOBAL
+    if v.lower() in _NAME_TO_CODE:
+        return _NAME_TO_CODE[v.lower()]
+    if len(v) == 2 and v.isalpha():
+        return v.upper()
+    code = _NAME_TO_CODE.get(v.lower().removeprefix("the "))
+    if code is None:
+        raise InvalidReply(f"country is not a 2-letter code: {value!r}")
+    return code
+
+
 def parse_scores(data: dict[str, Any]) -> Scores:
     """Validate one scoring reply. Raises InvalidReply."""
-    values: dict[str, Any] = {}
+    values: dict[str, Any] = {"country": parse_country(data["country"])}
     for k in SCORE_KEYS:
         v = data[k]
         if isinstance(v, bool) or not isinstance(v, int | float) or int(v) != v:
@@ -148,7 +219,7 @@ def parse_scores(data: dict[str, Any]) -> Scores:
         if not 1 <= v <= 5:
             raise InvalidReply(f"{k} out of range 1-5: {v}")
         values[k] = int(v)
-    for k in ("is_ad", "is_minor_trim"):
+    for k in ("is_ad", "is_minor"):
         if not isinstance(data[k], bool):
             raise InvalidReply(f"{k} is not true/false: {data[k]!r}")
         values[k] = data[k]
@@ -158,19 +229,197 @@ def parse_scores(data: dict[str, Any]) -> Scores:
     return Scores(**values, reason=reason)
 
 
-def score_prompt(template: str, a: Article) -> str:
+def score_prompt(template: str, a: Article, outlets: Mapping[str, str] | None = None) -> str:
     return render(
         template,
         source=a.publisher if a.publisher != a.source else a.source,
-        region=a.region,
+        region=outlet_label(a, outlets),
         published=a.published_at[:10],
         title=a.title,
         summary=(a.summary or "(none)")[:SUMMARY_CHARS],
+        lead=a.lead or NO_LEAD,
     )
 
 
-def score_article(llm: LLM, template: str, a: Article) -> Scores:
-    return ask_json(llm, score_prompt(template, a), SCORE_SCHEMA, parse_scores)
+def cap_out_of_scope(s: Scores, in_scope: Sequence[str]) -> Scores:
+    """A story about one country outside the sector's scope gets gulf_relevance 2 at most,
+    whatever the model said (Arabic news from Egypt or Jordan is not Gulf news)."""
+    if s.country == GLOBAL or s.country in in_scope or s.gulf_relevance <= OUT_OF_SCOPE_MAX:
+        return s
+    log.info(
+        "Capped gulf_relevance %d -> %d (country %s)", s.gulf_relevance, OUT_OF_SCOPE_MAX, s.country
+    )
+    return replace(
+        s,
+        gulf_relevance=OUT_OF_SCOPE_MAX,
+        reason=f"{s.reason} [gulf_relevance capped at {OUT_OF_SCOPE_MAX}: {s.country}]",
+    )
+
+
+def score_article(
+    llm: LLM,
+    template: str,
+    a: Article,
+    sector: Sector,
+    outlets: Mapping[str, str] | None = None,
+) -> Scores:
+    s = ask_json(llm, score_prompt(template, a, outlets), SCORE_SCHEMA, parse_scores)
+    s = replace(s, weights=sector.score_weights, lead_used=bool(a.lead))
+    return cap_out_of_scope(s, sector.countries_in_scope)
+
+
+# ---------- opening paragraphs and full text ----------
+
+
+def lead_from_text(text: str, limit: int = LEAD_CHARS) -> str:
+    """The first 2 paragraphs, cut at a word to about `limit` characters."""
+    paras = [" ".join(p.split()) for p in text.splitlines() if p.strip()]
+    lead = " ".join(paras[:2])
+    if len(lead) > limit:
+        lead = lead[:limit].rsplit(" ", 1)[0] + " ..."
+    return lead
+
+
+def _download(url: str) -> FullText:
+    with make_client() as client:
+        return download(url, client)
+
+
+def fetch_leads(conn: sqlite3.Connection, articles: Sequence[Article]) -> list[Article]:
+    """Add the opening paragraphs to each article. Cached in articles.lead (and the full text
+    in articles.text); only missing ones are downloaded, in parallel."""
+    rows = {
+        r["id"]: r
+        for r in conn.execute(
+            f"SELECT id, lead, text, text_source FROM articles WHERE id IN "
+            f"({','.join('?' * len(articles))})",
+            [a.id for a in articles],
+        )
+    }
+    leads: dict[int, str | None] = {}
+    missing: list[Article] = []
+    for a in articles:
+        row = rows.get(a.id)
+        if row and row["lead"]:
+            leads[a.id] = row["lead"]
+        elif row and row["text_source"] == "full" and row["text"]:
+            leads[a.id] = lead_from_text(row["text"])
+        else:
+            missing.append(a)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        downloaded = list(pool.map(lambda a: _download(a.url), missing))
+    for a, ft in zip(missing, downloaded, strict=True):
+        if ft.text:
+            leads[a.id] = lead_from_text(ft.text)
+            conn.execute(
+                "UPDATE articles SET text = ?, text_source = 'full', canonical_url = ? "
+                "WHERE id = ?",
+                (ft.text, ft.url, a.id),
+            )
+        else:
+            leads[a.id] = None
+    for a in articles:
+        if leads[a.id]:
+            conn.execute("UPDATE articles SET lead = ? WHERE id = ?", (leads[a.id], a.id))
+    conn.commit()
+    failed = [a for a in articles if not leads[a.id]]
+    log.info(
+        "Opening paragraphs: %d of %d (%d cached, %d downloaded, %d failed)",
+        len(articles) - len(failed),
+        len(articles),
+        len(articles) - len(missing),
+        len(missing) - sum(1 for a in missing if not leads[a.id]),
+        len(failed),
+    )
+    for a in failed:
+        log.info("FLAG no opening paragraphs, scoring from the headline: %s", a.title)
+    return [replace(a, lead=leads[a.id]) for a in articles]
+
+
+def full_text(conn: sqlite3.Connection, a: Article) -> str | None:
+    """The article's full text: from articles.text when cached, else downloaded and cached."""
+    row = conn.execute("SELECT text, text_source FROM articles WHERE id = ?", (a.id,)).fetchone()
+    if row and row["text_source"] == "full" and row["text"]:
+        return str(row["text"])
+    ft = _download(a.url)
+    if not ft.text:
+        return None
+    conn.execute(
+        "UPDATE articles SET text = ?, text_source = 'full', canonical_url = ? WHERE id = ?",
+        (ft.text, ft.url, a.id),
+    )
+    conn.commit()
+    return ft.text
+
+
+# ---------- checking the picks ----------
+
+
+def check_country(llm: LLM, template: str, a: Article, text: str) -> str:
+    prompt = render(template, title=a.title, text=text[:CHECK_CHARS])
+    return ask_json(llm, prompt, COUNTRY_SCHEMA, lambda d: parse_country(d["country"]))
+
+
+def verify_picks(
+    ranked: Sequence[Ranked],
+    pick: Callable[[list[Ranked]], list[Ranked]],
+    country_of: Callable[[Article], str | None],
+    in_scope: Sequence[str],
+) -> tuple[list[Ranked], list[Ranked]]:
+    """Pick, check each pick's country against its full text, and re-pick until every pick
+    is checked. `country_of` returns None when there is no full text (the pick is kept).
+
+    A pick whose full text is about a country outside the scope is re-scored with the cap,
+    so the next story can take its place. Returns (picks, re-scored stories).
+    """
+    pool = list(ranked)
+    checked: set[int] = set()
+    rescored: list[Ranked] = []
+    first = picks = pick(pool)
+    while True:
+        todo = [p for p in picks if p.article.id not in checked]
+        changed = False
+        for p in todo:
+            checked.add(p.article.id)
+            country = country_of(p.article)
+            if country is None:
+                log.warning(
+                    "Could not check the country of a pick (no full text): %s", p.article.title
+                )
+                continue
+            if country == GLOBAL or country in in_scope or country == p.scores.country:
+                continue
+            new = replace(
+                p.scores, country=country, reason=f"{p.scores.reason} [full text: {country}]"
+            )
+            new = cap_out_of_scope(new, in_scope)
+            fixed = Ranked(p.article, new)
+            pool[pool.index(p)] = fixed
+            rescored.append(fixed)
+            changed = True
+            log.warning(
+                "Full text says %s, not %s: re-scored %d -> %d: %s",
+                country,
+                p.scores.country,
+                p.scores.total,
+                new.total,
+                p.article.title,
+            )
+        if not changed:  # every pick checked and kept
+            log_swaps(first, picks)
+            return picks, rescored
+        picks = pick(pool)
+
+
+def log_swaps(before: Sequence[Ranked], after: Sequence[Ranked]) -> None:
+    out = [r for r in before if r.article.id not in {p.article.id for p in after}]
+    new = [r for r in after if r.article.id not in {p.article.id for p in before}]
+    for r in out:
+        log.warning("SWAP out: %s (%s)", r.article.title, r.article.publisher)
+    for r in new:
+        log.warning(
+            "SWAP in:  %s (%s, total %d)", r.article.title, r.article.publisher, r.scores.total
+        )
 
 
 def parse_triage(data: dict[str, Any], valid_ids: set[int]) -> dict[int, int]:
@@ -182,12 +431,20 @@ def parse_triage(data: dict[str, Any], valid_ids: set[int]) -> dict[int, int]:
     return picks
 
 
-def triage(llm: LLM, template: str, articles: Sequence[Article]) -> dict[int, int]:
+def triage(
+    llm: LLM,
+    template: str,
+    articles: Sequence[Article],
+    outlets: Mapping[str, str] | None = None,
+) -> dict[int, int]:
     """Importance 1-5 for headlines worth a closer look (article id -> importance)."""
     result: dict[int, int] = {}
     for start in range(0, len(articles), TRIAGE_BATCH):
         batch = articles[start : start + TRIAGE_BATCH]
-        lines = [f"[{i}] ({a.publisher}, {a.region}) {a.title}" for i, a in enumerate(batch, 1)]
+        lines = [
+            f"[{i}] ({a.publisher}, {outlet_label(a, outlets)}) {a.title}"
+            for i, a in enumerate(batch, 1)
+        ]
         prompt = render(template, max_picks=TRIAGE_MAX_PICKS, headlines="\n".join(lines))
         ids = set(range(1, len(batch) + 1))
         try:
@@ -248,12 +505,17 @@ def pick_top(
 
 
 def make_same_story(llm: LLM, template: str) -> Callable[[Article, Article], bool]:
+    answers: dict[frozenset[int], bool] = {}  # picking runs again after a swap: ask once
+
     def same(a: Article, b: Article) -> bool:
-        prompt = render(template, a=a.title, b=b.title)
-        try:
-            return ask_json(llm, prompt, SAME_SCHEMA, lambda d: bool(d["same"]))
-        except InvalidReply:
-            return False
+        key = frozenset((a.id, b.id))
+        if key not in answers:
+            prompt = render(template, a=a.title, b=b.title)
+            try:
+                answers[key] = ask_json(llm, prompt, SAME_SCHEMA, lambda d: bool(d["same"]))
+            except InvalidReply:
+                answers[key] = False
+        return answers[key]
 
     return same
 
@@ -265,7 +527,8 @@ def load_articles(conn: sqlite3.Connection, week: str) -> list[Article]:
     rows = conn.execute(
         """SELECT a.id, a.title, COALESCE(a.summary, '') AS summary, a.url, a.lang,
                   s.name AS source, COALESCE(a.publisher, s.name) AS publisher, s.region,
-                  CAST(s.weight AS INTEGER) AS weight, a.coverage, a.published_at
+                  CAST(s.weight AS INTEGER) AS weight, a.coverage, a.published_at,
+                  s.url AS feed_url
            FROM articles a JOIN sources s ON s.id = a.source_id
            WHERE a.week = ? AND a.status IN ('candidate', 'ranked', 'rejected', 'picked')
            ORDER BY a.published_at DESC""",
@@ -274,62 +537,113 @@ def load_articles(conn: sqlite3.Connection, week: str) -> list[Article]:
     return [Article(**dict(r)) for r in rows]
 
 
-def cached_scores(conn: sqlite3.Connection, article_id: int, key: str) -> Scores | None:
-    row = conn.execute("SELECT scores_json FROM articles WHERE id = ?", (article_id,)).fetchone()
-    if not row or not row["scores_json"]:
+def clear_scores(conn: sqlite3.Connection, week: str) -> None:
+    """Forget the week's scores from earlier runs, so an article this run does not score shows
+    no score at all (the score_cache keeps them for reuse)."""
+    conn.execute(
+        "UPDATE articles SET scores_json = NULL, score_total = NULL, status = 'candidate' "
+        "WHERE week = ? AND status IN ('candidate', 'ranked', 'rejected', 'picked')",
+        (week,),
+    )
+    conn.commit()
+
+
+def cached_scores(
+    conn: sqlite3.Connection, article_id: int, key: str, weights: Mapping[str, int]
+) -> Scores | None:
+    row = conn.execute(
+        "SELECT scores_json FROM score_cache WHERE article_id = ? AND cache_key = ?",
+        (article_id, key),
+    ).fetchone()
+    if not row:
         return None
     data = json.loads(row["scores_json"])
-    if data.get("cache_key") != key:
+    try:
+        values = {k: data[k] for k in Scores.__dataclass_fields__ if k != "weights"}
+    except KeyError:
         return None
-    return Scores(**{k: data[k] for k in Scores.__dataclass_fields__})
+    return Scores(**values, weights=weights)
 
 
-def save_scores(conn: sqlite3.Connection, a: Article, s: Scores, key: str) -> None:
+def save_scores(
+    conn: sqlite3.Connection, a: Article, s: Scores, key: str, cache: bool = True
+) -> None:
+    """This run's scores into articles; with cache=True also into score_cache for reruns."""
     status = "rejected" if s.rejected else "ranked"
-    payload = {**asdict(s), "total": s.total, "cache_key": key}
+    payload = json.dumps(
+        {
+            **{f.name: getattr(s, f.name) for f in fields(s) if f.name != "weights"},
+            "weights": dict(s.weights),
+            "total": s.total,
+            "cache_key": key,
+        },
+        ensure_ascii=False,
+    )
     conn.execute(
         "UPDATE articles SET scores_json = ?, score_total = ?, status = ? WHERE id = ?",
-        (json.dumps(payload, ensure_ascii=False), s.total, status, a.id),
+        (payload, s.total, status, a.id),
     )
+    if cache:
+        conn.execute(
+            "INSERT OR REPLACE INTO score_cache (article_id, cache_key, scores_json) "
+            "VALUES (?, ?, ?)",
+            (a.id, key, payload),
+        )
     conn.commit()
 
 
-def save_full_text(conn: sqlite3.Connection, r: Ranked) -> bool:
-    """Download full text for a pick; fall back to the feed summary (flagged). True if full."""
-    with make_client() as client:
-        ft = download(r.article.url, client)
-    if ft.text:
-        text, source = ft.text, "full"
-    else:
-        text, source = r.article.summary or r.article.title, "summary"
-        log.warning("FLAG full text failed, using feed summary: %s", r.article.title)
+def mark_picked(conn: sqlite3.Connection, r: Ranked) -> bool:
+    """Mark a pick. Without full text, fall back to the feed summary (flagged). True if full."""
+    if full_text(conn, r.article):
+        conn.execute("UPDATE articles SET status = 'picked' WHERE id = ?", (r.article.id,))
+        conn.commit()
+        return True
+    log.warning("FLAG full text failed, using feed summary: %s", r.article.title)
     conn.execute(
-        "UPDATE articles SET text = ?, text_source = ?, canonical_url = ?, status = 'picked' "
-        "WHERE id = ?",
-        (text, source, ft.url, r.article.id),
+        "UPDATE articles SET text = ?, text_source = 'summary', status = 'picked' WHERE id = ?",
+        (r.article.summary or r.article.title, r.article.id),
     )
     conn.commit()
-    return source == "full"
+    return False
 
 
 # ---------- main ----------
+
+
+def apply_topic_filter(
+    conn: sqlite3.Connection, articles: list[Article], topic: TopicFilter
+) -> list[Article]:
+    """Drop candidates that fail the sector's keyword filter (marked skipped)."""
+    kept, dropped = [], []
+    for a in articles:
+        (dropped if topic.reason(a.title, a.summary) else kept).append(a)
+    if dropped:
+        conn.executemany(
+            "UPDATE articles SET status = 'skipped' WHERE id = ?", [(a.id,) for a in dropped]
+        )
+        conn.commit()
+        log.info("Keyword filter dropped %d candidates; %d left", len(dropped), len(kept))
+    return kept
 
 
 def _rank(
     conn: sqlite3.Connection,
     llm: Ollama,
     articles: list[Article],
+    sector: Sector,
     score_all: bool,
     limit: int,
     run_id: int | None,
 ) -> list[Ranked]:
-    rank_tpl, triage_tpl = load_prompt("rank.txt"), load_prompt("triage.txt")
-    cache_key = f"{llm.model}:{prompt_version(rank_tpl)}"
+    rank_tpl, triage_tpl = load_prompt("rank.txt", sector), load_prompt("triage.txt", sector)
+    outlets = load_outlets()
+    # The filled-in template includes the sector's words, so a pack edit re-scores.
+    cache_key = f"{sector.id}:{llm.model}:{prompt_version(rank_tpl)}:{outlets_version()}"
     started = time.monotonic()
     if score_all or len(articles) <= limit:
         todo = list(articles)
     else:
-        importance = triage(llm, triage_tpl, articles)
+        importance = triage(llm, triage_tpl, articles, outlets)
         todo = shortlist(articles, importance, limit)
         log.info(
             "Triage kept %d; scoring the top %d (%.0fs)",
@@ -338,44 +652,66 @@ def _rank(
             time.monotonic() - started,
         )
 
+    todo = fetch_leads(conn, todo)
     ranked: list[Ranked] = []
     failed = 0
     for i, a in enumerate(todo, 1):
-        scores = cached_scores(conn, a.id, cache_key)
+        key = f"{cache_key}:{'lead' if a.lead else 'headline'}"
+        scores = cached_scores(conn, a.id, key, sector.score_weights)
         if scores is None:
             try:
-                scores = score_article(llm, rank_tpl, a)
+                scores = score_article(llm, rank_tpl, a, sector, outlets)
             except InvalidReply as e:
                 failed += 1
                 log.warning("Skipped (invalid JSON after retries): %s (%s)", a.title, e)
                 conn.execute("UPDATE articles SET status = 'skipped' WHERE id = ?", (a.id,))
                 conn.commit()
                 continue
-        save_scores(conn, a, scores, cache_key)
+        save_scores(conn, a, scores, key)
         ranked.append(Ranked(a, scores))
         if i % 10 == 0:
             log.info("Scored %d/%d", i, len(todo))
 
     rejected = [r for r in ranked if r.scores.rejected]
     log.info(
-        "Scored %d, rejected %d (ads %d, minor trims %d), invalid JSON %d",
+        "Scored %d, rejected %d (ads %d, minor updates %d), capped out of scope %d, "
+        "invalid JSON %d",
         len(ranked),
         len(rejected),
         sum(r.scores.is_ad for r in ranked),
-        sum(r.scores.is_minor_trim and not r.scores.is_ad for r in ranked),
+        sum(r.scores.is_minor and not r.scores.is_ad for r in ranked),
+        sum("capped at" in r.scores.reason for r in ranked),
         failed,
     )
 
-    picks = pick_top(ranked, make_same_story(llm, load_prompt("same_story.txt")))
+    same_story = make_same_story(llm, load_prompt("same_story.txt", sector))
+    country_tpl = load_prompt("country_check.txt", sector)
+
+    def pick(pool: list[Ranked]) -> list[Ranked]:
+        return pick_top(pool, same_story, max_outside_gulf=sector.max_non_gulf_picks)
+
+    def country_of(a: Article) -> str | None:
+        text = full_text(conn, a)
+        if not text:
+            return None
+        try:
+            return check_country(llm, country_tpl, a, text)
+        except InvalidReply:
+            return None
+
+    picks, rescored = verify_picks(ranked, pick, country_of, sector.countries_in_scope)
+    for r in rescored:  # this run only: the cache keeps the first score
+        save_scores(conn, r.article, r.scores, "full-text-check", cache=False)
     if len(picks) < TOP_N:
         log.warning("Only %d picks (need %d).", len(picks), TOP_N)
-    full = sum(save_full_text(conn, r) for r in picks)
+    full = sum(mark_picked(conn, r) for r in picks)
 
     conn.execute(
         "UPDATE runs SET status = 'ok', message = ?, "
         "finished_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?",
         (
             f"candidates {len(articles)}, scored {len(ranked)}, picks {len(picks)}, "
+            f"re-scored after full-text check {len(rescored)}, "
             f"full text {full}/{len(picks)}, {time.monotonic() - started:.0f}s",
             run_id,
         ),
@@ -384,30 +720,38 @@ def _rank(
     return picks
 
 
-def run(week: str | None, score_all: bool, limit: int) -> int:
+def run(week: str | None, score_all: bool, limit: int, sector: Sector) -> int:
     settings = load_settings()
     tz = ZoneInfo(settings.timezone)
     window = week_window(week, datetime.now(tz), tz)
     llm = Ollama(settings)
 
-    with connect() as conn:
+    with connect(sector.db_path) as conn:
         articles = load_articles(conn, window.week)
         if not articles:
-            log.error("No candidates for issue %s. Run make fetch first.", window.week)
+            log.error(
+                "No candidates for sector %s, issue %s. Run make fetch SECTOR=%s first.",
+                sector.id,
+                window.week,
+                sector.id,
+            )
             return 1
-        conn.execute(
-            "UPDATE articles SET status = 'candidate' WHERE week = ? AND status IN "
-            "('ranked', 'rejected', 'picked')",
-            (window.week,),
-        )
+        clear_scores(conn, window.week)
         run_id = conn.execute(
             "INSERT INTO runs (step, week) VALUES ('rank', ?)", (window.week,)
         ).lastrowid
         conn.commit()
-        log.info("Issue %s: %d candidates, model %s", window.week, len(articles), llm.model)
+        log.info(
+            "Sector %s | issue %s: %d candidates, model %s",
+            sector.id,
+            window.week,
+            len(articles),
+            llm.model,
+        )
+        articles = apply_topic_filter(conn, articles, TopicFilter.for_sector(sector))
 
         try:
-            picks = _rank(conn, llm, articles, score_all, limit, run_id)
+            picks = _rank(conn, llm, articles, sector, score_all, limit, run_id)
         except Exception as e:
             conn.execute(
                 "UPDATE runs SET status = 'failed', message = ?, "
@@ -416,13 +760,17 @@ def run(week: str | None, score_all: bool, limit: int) -> int:
             )
             conn.commit()
             raise
-        print_picks(conn, picks, window.week)
+        print_picks(conn, picks, window.week, sector)
     return 0 if len(picks) == TOP_N else 1
 
 
-def print_picks(conn: sqlite3.Connection, picks: Sequence[Ranked], week: str) -> None:
-    print(f"\nTop {len(picks)} for issue {week}")
-    print("(total = 2 x gulf_relevance + impact + novelty + simplicity, max 25)")
+def print_picks(
+    conn: sqlite3.Connection, picks: Sequence[Ranked], week: str, sector: Sector
+) -> None:
+    w = sector.score_weights
+    formula = " + ".join(f"{w[k]} x {k}" for k in SCORE_KEYS if w[k])
+    print(f"\nTop {len(picks)} for sector {sector.id}, issue {week}")
+    print(f"(total = {formula}, max {sector.max_total})")
     for n, r in enumerate(picks, 1):
         s, a = r.scores, r.article
         row = conn.execute(
@@ -434,11 +782,12 @@ def print_picks(conn: sqlite3.Connection, picks: Sequence[Ranked], week: str) ->
         when = a.published_at[:10]
         print(f"   {a.publisher} ({a.region}, {a.lang})  {when}  carried by {a.coverage} feed(s)")
         print(
-            f"   total {s.total}/{MAX_TOTAL} | gulf {s.gulf_relevance} x2, impact {s.impact}, "
-            f"novelty {s.novelty}, simplicity {s.simplicity} | "
+            f"   total {s.total}/{sector.max_total} | gulf {s.gulf_relevance}, impact {s.impact}, "
+            f"novelty {s.novelty}, simplicity {s.simplicity} | country {s.country}, "
             f"{'Gulf' if s.is_gulf else 'outside Gulf'}"
         )
         print(f"   reason: {s.reason}")
+        print(f"   scored from: {'title + opening paragraphs' if s.lead_used else 'title only'}")
         print(f"   text: {row['text_source']} ({row['chars']} chars){flag}")
         print(f"   {row['canonical_url']}")
 
@@ -448,6 +797,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--week", help="issue Sunday, YYYY-MM-DD (default: this week)")
     ap.add_argument("--all", action="store_true", help="score every candidate (no triage)")
     ap.add_argument("--limit", type=int, default=SHORTLIST, help="stories to score after triage")
+    ap.add_argument("--sector", help="sector id (default: SECTOR from .env)")
     args = ap.parse_args(argv)
     logging.basicConfig(
         level=logging.INFO,
@@ -456,7 +806,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)
     try:
-        return run(args.week or None, args.all, args.limit)
+        return run(args.week or None, args.all, args.limit, load_active(args.sector))
+    except SectorError as e:
+        log.error("%s", e)
+        return 2
     except ValueError as e:
         log.error("%s", e)
         return 2

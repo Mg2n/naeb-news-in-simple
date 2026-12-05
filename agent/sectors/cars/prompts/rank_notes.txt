@@ -1,0 +1,6 @@
+Notes for car stories:
+- gulf_relevance 5 examples: Saudi car prices, traffic rules and fines, Saudi fuel prices, car launches and factories in Saudi Arabia, Ceer, Lucid's Saudi plant, Saudi roads and traffic.
+- gulf_relevance 4 examples: the same news in the UAE, Kuwait, Qatar, Bahrain or Oman; a brand or model officially coming to the Gulf market.
+- gulf_relevance 3 examples: oil and fuel news, big brands sold in the Gulf, recalls of models sold there.
+- Out of scope, gulf_relevance 2 at most: monthly fuel price decisions in Jordan or Egypt, cars made or sold in Egypt, car prices in Egyptian pounds (جنيه), Jordanian or Egyptian licensing and traffic news.
+- is_minor examples: a new colour, trim level, special edition or small facelift.

@@ -5,7 +5,7 @@ import pytest
 
 from newsinsimple.db import connect
 
-TABLES = {"sources", "articles", "runs", "issues", "stories", "sends"}
+TABLES = {"sources", "articles", "score_cache", "runs", "issues", "stories", "sends"}
 
 
 @pytest.fixture
@@ -66,3 +66,20 @@ def test_migrates_pre_phase1_articles_table(tmp_path: Path) -> None:
     conn = connect(path)
     assert conn.execute("SELECT title FROM articles").fetchone()["title"] == "Kept"
     conn.execute("UPDATE articles SET status = 'candidate', week = '2026-12-06', coverage = 2")
+
+
+def test_adds_lead_column_and_score_cache_to_an_older_database(tmp_path: Path) -> None:
+    path = tmp_path / "old.db"
+    old = connect(path)
+    old.execute("ALTER TABLE articles DROP COLUMN lead")
+    old.execute("DROP TABLE score_cache")
+    old.execute("INSERT INTO articles (url, title) VALUES ('https://a/1', 'Kept')")
+    old.commit()
+    old.close()
+    conn = connect(path)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(articles)")}
+    assert "lead" in cols
+    assert conn.execute("SELECT title FROM articles").fetchone()["title"] == "Kept"
+    conn.execute(
+        "INSERT INTO score_cache (article_id, cache_key, scores_json) VALUES (1, 'k', '{}')"
+    )

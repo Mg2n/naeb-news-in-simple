@@ -1,7 +1,9 @@
-"""Fetch step: pull all active feeds, keep the last 7 days, dedupe, save candidates.
+"""Fetch step: pull the sector's active feeds, keep the last 7 days and the items that pass the
+sector's keyword filter, dedupe, save candidates to data/<sector>/pipeline.db.
 
-python -m newsinsimple.fetch                  # this week (window ends now)
+python -m newsinsimple.fetch                    # this week (window ends now), active sector
 python -m newsinsimple.fetch --week 2026-11-29  # a past issue (its Sunday send date)
+python -m newsinsimple.fetch --sector ID        # another sector
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from zoneinfo import ZoneInfo
 
 from newsinsimple.config import load_settings
 from newsinsimple.db import connect
+from newsinsimple.sector import Sector, SectorError, load_active
 from newsinsimple.sources import (
     FeedItem,
     Source,
@@ -33,6 +36,7 @@ from newsinsimple.sources import (
     parse_feed,
     window_for_google,
 )
+from newsinsimple.topic import TopicFilter, fold_arabic
 
 log = logging.getLogger("fetch")
 
@@ -40,17 +44,6 @@ WINDOW = timedelta(days=7)
 TITLE_SIMILARITY = 0.8
 REGION_RANK = {"saudi": 2, "gulf": 1, "global": 0}
 TRACKING_PARAMS = re.compile(r"^(utm_|fbclid$|gclid$|ocid$|cmpid$|ref$)")
-
-# Used only for sources with cars_only: true (general news outlets).
-CAR_WORDS = re.compile(
-    r"\b(cars?|autos?|automotive|automakers?|vehicles?|EVs?|electric vehicles?|motoring|"
-    r"motorists?|driving licen[cs]es?|traffic|petrol|gasoline|fuel prices?|charging stations?|"
-    r"Tesla|Toyota|Hyundai|Kia|Nissan|Lucid|Ceer|BYD|Geely|Mercedes|BMW|Ford|Chery|Jetour|"
-    r"recalls?|dealerships?|showroom)\b"
-    r"|سيار|مركب[ةا]|المرور|مروري|البنزين|الوقود|محروقات|رخص[ةه] القيادة|الشحن الكهربائي"
-    r"|تويوتا|هيونداي|كيا|نيسان|لوسد|تسلا|بي واي دي|جيلي|شيري|جيتور|\bسير\b",
-    re.IGNORECASE,
-)
 
 
 @dataclass(frozen=True)
@@ -113,13 +106,11 @@ def normalize_url(url: str) -> str:
     return urlunparse((p.scheme.lower(), netloc, path, "", urlencode(query), ""))
 
 
-_AR_DIACRITICS = re.compile(r"[ؐ-ًؚ-ٰٟـ]")
 _PUNCT = re.compile(r"[^\w\s]", re.UNICODE)
-_AR_LETTERS = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ى": "ي", "ة": "ه", "ؤ": "و", "ئ": "ي"})
 
 
 def normalize_title(title: str) -> str:
-    t = _AR_DIACRITICS.sub("", title.lower()).translate(_AR_LETTERS)
+    t = fold_arabic(title.lower())
     return _SPACES.sub(" ", _PUNCT.sub(" ", t)).strip()
 
 
@@ -127,14 +118,10 @@ def in_window(published: datetime, window: Window) -> bool:
     return window.start <= published <= window.end
 
 
-def is_about_cars(title: str, summary: str) -> bool:
-    return bool(CAR_WORDS.search(f"{title} {summary}"))
-
-
 def filter_items(
-    raw: list[tuple[Source, FeedItem]], window: Window
+    raw: list[tuple[Source, FeedItem]], window: Window, topic: TopicFilter | None = None
 ) -> tuple[list[Item], Counter[str]]:
-    """Drop items with no link, no date, outside the window or (cars_only feeds) off-topic."""
+    """Drop items with no link, no date, outside the window, or failing the keyword filter."""
     kept: list[Item] = []
     dropped: Counter[str] = Counter()
     for source, fi in raw:
@@ -148,8 +135,8 @@ def filter_items(
             dropped["after the window"] += 1
         elif not fi.title:
             dropped["no title"] += 1
-        elif source.cars_only and not is_about_cars(fi.title, fi.summary):
-            dropped["not about cars (general outlet)"] += 1
+        elif topic and (why := topic.reason(clean_text(fi.title), clean_text(fi.summary))):
+            dropped[why] += 1
         else:
             summary = clean_text(fi.summary)
             if source.is_google_news:  # Google's summary is just the title again
@@ -300,14 +287,15 @@ def save_candidates(
     conn.commit()
 
 
-def run(week: str | None) -> int:
+def run(week: str | None, sector: Sector) -> int:
     settings = load_settings()
     tz = ZoneInfo(settings.timezone)
     window = week_window(week, datetime.now(tz), tz)
-    all_sources = load_sources()
+    all_sources = load_sources(sector.sources_file)
     sources = [s for s in all_sources if s.active]
     log.info(
-        "Issue %s: window %s -> %s (%s)",
+        "Sector %s | issue %s: window %s -> %s (%s)",
+        sector.id,
         window.week,
         f"{window.start:%Y-%m-%d %H:%M}",
         f"{window.end:%Y-%m-%d %H:%M %Z}",
@@ -320,7 +308,7 @@ def run(week: str | None) -> int:
         log.warning("Feed failed: %s (%s)", name, err)
     log.info("IN   %5d items from %d feeds", len(raw), len(sources) - len(errors))
 
-    items, dropped = filter_items(raw, window)
+    items, dropped = filter_items(raw, window, TopicFilter.for_sector(sector))
     unique, duped = dedupe(items)
     for reason, n in (dropped + duped).most_common():
         log.info("DROP %5d  %s", n, reason)
@@ -333,7 +321,7 @@ def run(week: str | None) -> int:
         ", ".join(f"{k} {v}" for k, v in by_region.items()),
     )
 
-    with connect() as conn:
+    with connect(sector.db_path) as conn:
         run_id = conn.execute(
             "INSERT INTO runs (step, week) VALUES ('fetch', ?)", (window.week,)
         ).lastrowid
@@ -353,6 +341,7 @@ def run(week: str | None) -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--week", help="issue Sunday, YYYY-MM-DD (default: this week)")
+    ap.add_argument("--sector", help="sector id (default: SECTOR from .env)")
     ap.add_argument("-v", "--verbose", action="store_true", help="per-feed counts")
     args = ap.parse_args(argv)
     logging.basicConfig(
@@ -362,7 +351,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)
     try:
-        return run(args.week or None)
+        return run(args.week or None, load_active(args.sector))
+    except SectorError as e:
+        log.error("%s", e)
+        return 2
     except ValueError as e:
         log.error("%s", e)
         return 2

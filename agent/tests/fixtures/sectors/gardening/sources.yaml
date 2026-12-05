@@ -1,0 +1,2 @@
+- {name: Garden Gulf, url: 'https://garden.example/feed', lang: en, region: gulf, weight: 3}
+- {name: حدائق, url: 'https://hadaeq.example/feed', lang: ar, region: saudi, weight: 2}

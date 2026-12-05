@@ -38,14 +38,14 @@ def test_empty_phase4_vars_warn_not_fail(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     checks = [doctor.Check(True, "a", "x"), doctor.Check(False, "b", "y", warn=True)]
-    monkeypatch.setattr(doctor, "run_checks", lambda: checks)
-    assert doctor.main() == 0
+    monkeypatch.setattr(doctor, "run_checks", lambda _sector=None: checks)
+    assert doctor.main([]) == 0
     assert "1 OK, 1 WARN, 0 FAIL" in capsys.readouterr().out
 
 
 def test_real_failure_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(doctor, "run_checks", lambda: [doctor.Check(False, "b", "y")])
-    assert doctor.main() == 1
+    monkeypatch.setattr(doctor, "run_checks", lambda _sector=None: [doctor.Check(False, "b", "y")])
+    assert doctor.main([]) == 1
 
 
 def test_env_checks_warn_when_empty() -> None:
@@ -53,3 +53,16 @@ def test_env_checks_warn_when_empty() -> None:
     phase4 = [c for c in env_checks if c.name.removeprefix("env ") in doctor.REQUIRED_VARS]
     assert len(phase4) == 5
     assert all(c.label == "WARN" for c in phase4)
+
+
+def test_doctor_shows_the_active_sector() -> None:
+    check = doctor.check_sector("cars")
+    assert check.ok
+    assert check.name == "Active sector"
+    assert check.detail.startswith("cars (Cars), data in data/cars")
+
+
+def test_doctor_fails_on_an_unknown_sector() -> None:
+    check = doctor.check_sector("nope")
+    assert not check.ok
+    assert "Unknown sector 'nope'" in check.detail

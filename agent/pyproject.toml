@@ -1,7 +1,7 @@
 [project]
 name = "newsinsimple"
 version = "0.1.0"
-description = "News In Simple: local agent that drafts the weekly Gulf car-news issue"
+description = "News In Simple: local agent that drafts weekly Gulf news issues, one sector pack at a time"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "python-dotenv>=1.0",

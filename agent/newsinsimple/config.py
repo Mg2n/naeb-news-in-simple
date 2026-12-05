@@ -9,13 +9,12 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DATA_DIR = REPO_ROOT / "data"
-DB_PATH = DATA_DIR / "pipeline.db"
-OUTPUT_DIR = DATA_DIR / "output"
+DATA_DIR = REPO_ROOT / "data"  # each sector uses DATA_DIR / <sector id>
 PROMPTS_DIR = REPO_ROOT / "agent" / "prompts"
 ENV_FILE = REPO_ROOT / ".env"
 
-# Settings with no sensible default. OLLAMA_URL, OLLAMA_MODEL, DAILY_CAP and TIMEZONE have defaults.
+# Settings with no sensible default. OLLAMA_URL, OLLAMA_MODEL, DAILY_CAP, TIMEZONE and SECTOR
+# have defaults (SECTOR: agent/sectors/default.txt).
 REQUIRED_VARS: tuple[str, ...] = (
     "BREVO_API_KEY",
     "SENDER_EMAIL",
@@ -41,6 +40,7 @@ class Settings:
     daily_cap: int = 300
     test_recipients: list[str] = field(default_factory=list)
     timezone: str = "Asia/Riyadh"
+    sector: str = ""  # empty means agent/sectors/default.txt
 
     def missing(self) -> list[str]:
         """Names of required settings that are empty."""
@@ -73,4 +73,5 @@ def load_settings(env_file: Path | None = ENV_FILE) -> Settings:
         daily_cap=int(env.get("DAILY_CAP", "").strip() or 300),
         test_recipients=_split_list(env.get("TEST_RECIPIENTS", "")),
         timezone=env.get("TIMEZONE", "").strip() or "Asia/Riyadh",
+        sector=env.get("SECTOR", "").strip(),
     )

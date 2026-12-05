@@ -1,0 +1,27 @@
+# Country of news outlets, shared by every sector. Google News searches return outlets from any
+# country, so the rank step tells the model "outlet in Egypt (EG)" next to the headline. It is
+# a clue, not a rule: an Egyptian outlet reporting Saudi news is still scored as Saudi news.
+# Names are matched exactly as Google News gives them (Arabic letters folded). Leave out names
+# that several countries use (الوطن, الرأي, المملكة).
+
+# Out of the Gulf
+EG: [مبتدا, مصراوي, Masrawy, صدى البلد, المصري اليوم, الأهرام, الأهرام اوتو, بوابة الأهرام,
+     اليوم السابع, القاهرة 24, الشروق, الدستور, البوابة نيوز, الفجر, الوفد, أخبار اليوم,
+     مصر تايمز, ekhbary24.com]
+JO: [الأنباط, صحيفة الأنباط, رؤيا, قناة المملكة, موتري الأردن, الغد, عمون, خبرني, سرايا, جو 24,
+     السوسنة]
+MA: [هبة بريس, كازا 24, هسبريس, Hespress]
+YE: [المشهد اليمني]
+TR: [نيو ترك بوست]
+
+# In the Gulf
+SA: [Arab News, Saudi Gazette, Argaam, أرقام, الاقتصادية, سعودي اوتو, سبق, صحيفة سبق الإلكترونية,
+     عكاظ, جريدة الوطن السعودية, صحيفة مال, شبكة تواصل الإخبارية, ويكي السعودية, صحيفة عاجل,
+     صحيفة الوئام, أخبار 24, السعودي اليوم, سعودي شفت, صحيفة الشمال الإلكترونية,
+     صحيفة صراحة الالكترونية, الشرق الأوسط, الشرق بلومبرغ, وكالة الأنباء السعودية]
+AE: [صحيفة الخليج, Gulf News, Khaleej Times, Emirates 24|7, Gulf Business, Arabian Business,
+     أريبيان بزنس, Tbreak UAE, البيان, الإمارات اليوم, العربية, The National]
+QA: [جريدة الشرق, الراية, Gulf Times, The Peninsula]
+BH: [أخبار الخليج, Gulf Daily News]
+KW: [القبس, الأنباء الكويتية, Arab Times]
+OM: [Times of Oman, Muscat Daily]
