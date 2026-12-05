@@ -1,7 +1,7 @@
 ---
 description: Phase 3 - photo cards, memes and Arabic/English email templates
 ---
-Repo: naeb-news-in-simple. Read CLAUDE.md first. The agent already writes data/output/<slug>/content.json with 3 stories in Arabic and English, an intro and meme captions. Now build the visuals and email templates.
+Repo: naeb-news-in-simple. Read CLAUDE.md first. If agent/sectors/ exists, follow the sector-pack layout: shared code and prompt templates stay sector-agnostic in agent/newsinsimple/ and agent/prompts/, sector-specific content (sources, style examples, brand, memes, puzzle theme) goes in agent/sectors/<SECTOR>/, data goes in data/<SECTOR>/, and every command takes SECTOR=... The agent already writes data/output/<slug>/content.json with 3 stories in Arabic and English, an intro and meme captions. Now build the visuals and email templates.
 
 Brand: name "News In Simple" / "نيوز إن سمبل"; colors in agent/brand.yaml (start with deep green #0F5C4C, sand #F4EBDD, charcoal #1E1E1E, accent orange #E8772E; we may change them later). Font: IBM Plex Sans Arabic (download the OFL font files into agent/assets/fonts/).
 

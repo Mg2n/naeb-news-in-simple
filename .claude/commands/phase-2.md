@@ -1,7 +1,7 @@
 ---
 description: Phase 2 - bilingual writer (Arabic + English) and automatic checks
 ---
-Repo: naeb-news-in-simple. Read CLAUDE.md first. The news engine (agent/newsinsimple/fetch.py, rank.py) already picks 3 car stories per week into SQLite (data/pipeline.db). Now build the writer and checks. All AI is local through Ollama.
+Repo: naeb-news-in-simple. Read CLAUDE.md first. If agent/sectors/ exists, follow the sector-pack layout: shared code and prompt templates stay sector-agnostic in agent/newsinsimple/ and agent/prompts/, sector-specific content (sources, style examples, brand, memes, puzzle theme) goes in agent/sectors/<SECTOR>/, data goes in data/<SECTOR>/, and every command takes SECTOR=... The news engine (agent/newsinsimple/fetch.py, rank.py) already picks 3 car stories per week into SQLite (data/pipeline.db). Now build the writer and checks. All AI is local through Ollama.
 
 1. Write two style guides: agent/prompts/style_ar.md (in Arabic: friendly simple Modern Standard Arabic with a light Saudi touch, Arabic first then English model names in Latin letters, max 60 words per story, no exaggeration, light humor allowed, 10 good and 5 bad example sentences) and agent/prompts/style_en.md (same rules in plain English for Gulf readers).
 2. agent/prompts/write_ar.txt and write_en.txt: given one article's text, return JSON {headline (max 8 words), body (max 60 words: what happened + why it matters to a driver or buyer in the Gulf), source_name}. Write the Arabic from the facts directly, not by translating the English.

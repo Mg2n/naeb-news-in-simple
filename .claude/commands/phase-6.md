@@ -1,7 +1,7 @@
 ---
 description: Phase 6 - pilot issues, prompt tuning, backups and launch checklist
 ---
-Repo: naeb-news-in-simple. Read CLAUDE.md first. The full pipeline works: make draft, the review app with Approve, publish to the Cloudflare site, make send through Brevo. Now run the pilot and prepare launch.
+Repo: naeb-news-in-simple. Read CLAUDE.md first. If agent/sectors/ exists, follow the sector-pack layout: shared code and prompt templates stay sector-agnostic in agent/newsinsimple/ and agent/prompts/, sector-specific content (sources, style examples, brand, memes, puzzle theme) goes in agent/sectors/<SECTOR>/, data goes in data/<SECTOR>/, and every command takes SECTOR=... The full pipeline works: make draft, the review app with Approve, publish to the Cloudflare site, make send through Brevo. Now run the pilot and prepare launch.
 
 1. Run make draft WEEK=... for the last 3 weeks (Google News after:/before: filters) to produce 3 pilot issues. For each, write data/pilot/<slug>-review.md scoring story choice, Arabic quality, English quality, accuracy and humor from 1 to 10, listing every error, and estimating the minutes of human editing needed.
 2. Based on the reviews, improve agent/prompts/*.txt and the style guides. Re-run the worst pilot week and show the before and after.
