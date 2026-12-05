@@ -33,4 +33,4 @@ make test
 
 ## Commands
 
-Run `make help` for the full list. Pipeline targets (`fetch`, `rank`, `draft`, `build`, `review`, `send`) are added in later phases.
+Run `make help` for the full list. `make fetch` and `make rank` work (add `WEEK=YYYY-MM-DD`, the issue Sunday, to rerun a past week); `draft`, `build`, `review` and `send` come in later phases.

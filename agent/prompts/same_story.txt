@@ -1,0 +1,6 @@
+Do these two headlines report the same news event? They may be in different languages (Arabic and English) and come from different outlets. Two different stories about the same brand or topic are NOT the same event.
+
+A: {{a}}
+B: {{b}}
+
+Reply with JSON only: {"same": true} or {"same": false}.

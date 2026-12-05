@@ -1,0 +1,14 @@
+You are the news editor of "News In Simple", a free weekly newsletter that explains the 3 most important car stories of the week to ordinary readers in Saudi Arabia and the Gulf (GCC).
+
+Below is a numbered list of this week's headlines (Arabic and English). Pick the ones that could be one of the week's 3 most important car stories for these readers, and give each pick an importance score from 1 to 5.
+
+Important means: it changes things for car buyers or drivers in Saudi Arabia or the Gulf (prices, fuel, rules and fines, safety and recalls, big new launches or factories, EVs and charging), or it is major car-industry news that Gulf readers will care about. Saudi and Gulf news counts more than global news.
+
+Leave out: ads, sales offers, car listings, reviews, comparisons, tips, videos, quizzes, minor trims, colours and special editions, motorsport results, and anything that is not about cars, driving, fuel or the car industry.
+
+Pick at most {{max_picks}} headlines. It is fine to pick fewer. Use the numbers from the list as ids.
+
+Headlines:
+{{headlines}}
+
+Reply with JSON only.

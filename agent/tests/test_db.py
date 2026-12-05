@@ -51,3 +51,18 @@ def test_send_once_per_subscriber(conn: sqlite3.Connection) -> None:
     conn.execute("INSERT INTO sends (issue_id, subscriber_id, lang) VALUES (1, 's1', 'ar')")
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("INSERT INTO sends (issue_id, subscriber_id, lang) VALUES (1, 's1', 'en')")
+
+
+def test_migrates_pre_phase1_articles_table(tmp_path: Path) -> None:
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path)
+    old.executescript(
+        """CREATE TABLE articles (id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE,
+           title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'new'
+           CHECK (status IN ('new', 'fetched')));
+           INSERT INTO articles (url, title) VALUES ('https://a/1', 'Kept');"""
+    )
+    old.close()
+    conn = connect(path)
+    assert conn.execute("SELECT title FROM articles").fetchone()["title"] == "Kept"
+    conn.execute("UPDATE articles SET status = 'candidate', week = '2026-12-06', coverage = 2")

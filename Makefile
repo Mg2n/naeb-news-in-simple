@@ -8,7 +8,7 @@ WEEK ?=
 SLUG ?=
 TEST ?=
 
-.PHONY: help setup doctor test lint fetch rank draft build review send backup site-dev site-deploy
+.PHONY: help setup doctor test lint fetch rank sources draft build review send backup site-dev site-deploy
 
 help: ## Show this help
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-12s %s\n", $$1, $$2}'
@@ -34,13 +34,19 @@ lint: ## Auto-fix and format agent code
 	$(AGENT) ruff check --fix .
 	$(AGENT) ruff format .
 
-# Pipeline steps: built in later phases. They fail loudly until then.
+# Pipeline steps. WEEK is the issue's Sunday send date; leave it out for this week.
+WEEK_ARG := $(if $(WEEK),--week $(WEEK))
+
 fetch: ## Fetch news from sources (WEEK=YYYY-MM-DD to rerun a past week)
-	@echo "make fetch: not built yet (Phase 1)"; exit 1
+	$(AGENT) python -m newsinsimple.fetch $(WEEK_ARG)
 
 rank: ## Rank articles and pick the top 3 (WEEK=YYYY-MM-DD)
-	@echo "make rank: not built yet (Phase 1)"; exit 1
+	$(AGENT) python -m newsinsimple.rank $(WEEK_ARG)
 
+sources: ## Check every feed in sources.yaml (WRITE=1 marks dead feeds inactive)
+	$(AGENT) python scripts/test_sources.py $(if $(WRITE),--write)
+
+# Later phases: they fail loudly until built.
 draft: ## Write the Arabic and English editions (WEEK=YYYY-MM-DD)
 	@echo "make draft: not built yet (Phase 2)"; exit 1
 

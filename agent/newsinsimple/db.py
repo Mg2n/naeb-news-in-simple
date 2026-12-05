@@ -7,7 +7,32 @@ from pathlib import Path
 
 from newsinsimple.config import DB_PATH
 
-SCHEMA = """
+ARTICLES_DDL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id             INTEGER PRIMARY KEY,
+    source_id      INTEGER REFERENCES sources(id),
+    url            TEXT NOT NULL UNIQUE,
+    canonical_url  TEXT,
+    title          TEXT NOT NULL,
+    summary        TEXT,
+    text           TEXT,
+    text_source    TEXT CHECK (text_source IN ('full', 'summary')),
+    published_at   TEXT,
+    lang           TEXT CHECK (lang IN ('ar', 'en')),
+    publisher      TEXT,
+    week           TEXT,
+    coverage       INTEGER NOT NULL DEFAULT 1,
+    text_hash      TEXT,
+    status         TEXT NOT NULL DEFAULT 'new'
+                   CHECK (status IN ('new', 'candidate', 'fetched', 'duplicate', 'ranked',
+                                     'rejected', 'picked', 'skipped')),
+    scores_json    TEXT,
+    score_total    REAL,
+    fetched_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+"""
+
+_SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (
     id          INTEGER PRIMARY KEY,
     name        TEXT NOT NULL,
@@ -19,23 +44,10 @@ CREATE TABLE IF NOT EXISTS sources (
     created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
-CREATE TABLE IF NOT EXISTS articles (
-    id            INTEGER PRIMARY KEY,
-    source_id     INTEGER REFERENCES sources(id),
-    url           TEXT NOT NULL UNIQUE,
-    title         TEXT NOT NULL,
-    summary       TEXT,
-    text          TEXT,
-    published_at  TEXT,
-    lang          TEXT CHECK (lang IN ('ar', 'en')),
-    text_hash     TEXT,
-    status        TEXT NOT NULL DEFAULT 'new'
-                  CHECK (status IN ('new', 'fetched', 'duplicate', 'ranked', 'picked', 'skipped')),
-    scores_json   TEXT,
-    fetched_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
+{articles}
 CREATE INDEX IF NOT EXISTS idx_articles_published ON articles(published_at);
 CREATE INDEX IF NOT EXISTS idx_articles_text_hash ON articles(text_hash);
+CREATE INDEX IF NOT EXISTS idx_articles_week ON articles(week, status);
 
 CREATE TABLE IF NOT EXISTS runs (
     id           INTEGER PRIMARY KEY,
@@ -93,6 +105,7 @@ CREATE TABLE IF NOT EXISTS sends (
     UNIQUE (issue_id, subscriber_id)
 );
 """
+SCHEMA = _SCHEMA.replace("{articles}", ARTICLES_DDL.replace("{name}", "articles"))
 
 
 def connect(path: Path = DB_PATH) -> sqlite3.Connection:
@@ -108,8 +121,28 @@ def connect(path: Path = DB_PATH) -> sqlite3.Connection:
 
 def init_db(conn: sqlite3.Connection) -> None:
     """Create all tables. Safe to run more than once."""
+    _migrate_articles(conn)
     conn.executescript(SCHEMA)
     conn.commit()
+
+
+def _migrate_articles(conn: sqlite3.Connection) -> None:
+    """Rebuild an articles table made before Phase 1 (new statuses and columns), keeping rows."""
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'articles'").fetchone()
+    if row is None or "'candidate'" in row[0]:
+        return
+    old_cols = {r[1] for r in conn.execute("PRAGMA table_info(articles)")}
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        conn.executescript(ARTICLES_DDL.replace("{name}", "articles_new"))
+        new_cols = {r[1] for r in conn.execute("PRAGMA table_info(articles_new)")}
+        cols = ", ".join(sorted(old_cols & new_cols))
+        conn.execute(f"INSERT INTO articles_new ({cols}) SELECT {cols} FROM articles")
+        conn.execute("DROP TABLE articles")
+        conn.execute("ALTER TABLE articles_new RENAME TO articles")
+        conn.commit()
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
 
 
 if __name__ == "__main__":

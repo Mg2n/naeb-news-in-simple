@@ -26,8 +26,8 @@ A free weekly newsletter and website that explains the week's 3 most important c
 - CI: GitHub Actions (ruff + pytest for agent, astro check + build for site, deploy on main)
 
 ## Layout
-- agent/newsinsimple/: fetch.py, rank.py, write.py, checks.py, cards.py, build_email.py, review_app.py, publish.py, send.py, db.py, config.py
-- agent/prompts/: rank.txt, write_ar.txt, write_en.txt, intro_meme.txt, factcheck.txt, style_ar.md, style_en.md
+- agent/newsinsimple/: sources.py, fetch.py, rank.py, fulltext.py, ollama.py, write.py, checks.py, cards.py, build_email.py, review_app.py, publish.py, send.py, db.py, config.py
+- agent/prompts/: rank.txt, triage.txt, same_story.txt, write_ar.txt, write_en.txt, intro_meme.txt, factcheck.txt, style_ar.md, style_en.md
 - agent/sources.yaml: news feeds (name, url, lang, region, weight)
 - agent/templates/: email_ar.html.j2, email_en.html.j2
 - agent/assets/: fonts, meme templates; agent/brand.yaml: colors
@@ -39,7 +39,8 @@ A free weekly newsletter and website that explains the week's 3 most important c
 - make setup: install everything
 - make doctor: check Python, Node, Ollama, model and env vars
 - make test: all tests
-- make fetch / make rank / make draft: run the pipeline (add WEEK=YYYY-MM-DD to rerun a past week)
+- make fetch / make rank / make draft: run the pipeline (add WEEK=YYYY-MM-DD, the issue's Sunday, to rerun a past week)
+- make sources: check every feed (WRITE=1 marks feeds with 0 items active: false)
 - make build: render cards and both emails for the latest draft
 - make review: start the review app at http://127.0.0.1:8000
 - make send SLUG=YYYY-MM-DD (add TEST=1 to send only to TEST_RECIPIENTS)
