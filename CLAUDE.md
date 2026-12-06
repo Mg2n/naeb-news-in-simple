@@ -28,7 +28,7 @@ A free weekly newsletter and website that explains the week's 3 most important c
 
 ## Layout
 - agent/newsinsimple/ (the engine, same for every sector): sector.py, topic.py, sources.py, fetch.py, rank.py, fulltext.py, ollama.py, write.py, checks.py, cards.py, build_email.py, review_app.py, publish.py, send.py, db.py, config.py, doctor.py, sector_check.py
-- agent/prompts/ (shared templates with {{placeholders}}): rank.txt, triage.txt, same_story.txt, country_check.txt, write_ar.txt, write_en.txt, headline_short.txt, intro_meme.txt, factcheck.txt, style_ar.md (shared rules), style_en.md
+- agent/prompts/ (shared templates with {{placeholders}}): rank.txt, triage.txt, same_story.txt, country_check.txt, write_ar.txt, write_en.txt, headline_short.txt, proofread_ar.txt, crosslang.txt, intro_meme.txt, factcheck.txt, style_ar.md (shared rules), style_en.md
 - agent/sectors/<id>/ (one sector pack): sector.yaml, sources.yaml, prompts/, brand.yaml, memes/, style_ar.md, style_en.md
 - agent/sectors/_template/: blank, commented pack copied by make new-sector; agent/sectors/default.txt: default sector id
 - agent/outlets.yaml: country of news outlets, and under domains: the display names (name_ar, name_en) of each outlet by web domain (shared by all sectors). Story source names come only from here; a missing domain fails the source check
@@ -73,7 +73,9 @@ One engine runs any sector (cars now; later finance, AI and technology, and othe
 ## Conventions
 - Issue slug = the Sunday send date, YYYY-MM-DD. Issue numbers count up from 1.
 - Each story: headline max 8 words, body max 60 words, one source link.
-- Writer: a reply that breaks a code-checkable rule or has a factcheck-flagged claim is rewritten (2 rewrites max); a headline still over 8 words gets prompts/headline_short.txt, then is a warning. Factcheck labels each claim new_fact or editor_explanation; only an unsupported new_fact fails.
+- Writer: a reply that breaks a code-checkable rule or has a factcheck-flagged claim is rewritten (2 rewrites max); a headline still over 8 words gets prompts/headline_short.txt, then is a warning. Factcheck labels each claim new_fact or editor_explanation; only an unsupported new_fact fails. Then the Arabic gets a proofreading pass (grammar only; a change to numbers, Latin names or length is rejected), and crosslang.txt compares the two editions fact by fact (numbers, and/or, who, where, when): the version the article contradicts is rewritten once, and any mismatch left is a failure.
+- Money: an amount outside Saudi stories names its currency's country (ريال قطري, UAE dirhams); a bare riyal means Saudi riyals. Checked in code.
+- Meme: the model writes 3 caption options and rates them; the funniest is picked, all are kept in content.json.
 - Output: data/<sector>/output/<slug>/content.json (both editions + check results) and report.md
 - Python: type hints, ruff formatting, small functions, pytest for every checker. Mock Ollama in tests.
 - TypeScript: strict mode. Keep pages static; API routes only under /api.

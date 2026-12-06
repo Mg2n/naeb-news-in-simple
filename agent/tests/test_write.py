@@ -124,18 +124,26 @@ def test_parse_factcheck_rejects_a_non_list() -> None:
         parse_factcheck({"claims": "none"})
 
 
-def test_parse_intro_meme_checks_template() -> None:
+def test_parse_intro_meme_picks_the_funniest_valid_option() -> None:
+    def opt(template: str, funny: object, top: str) -> dict:
+        return {
+            "template": template,
+            "idea": "i",
+            "funny": funny,
+            "en": {"top_text": top, "bottom_text": "b"},
+            "ar": {"top_text": "فوق", "bottom_text": "تحت"},
+        }
+
     data = {
         "intro_ar": "أهلًا",
         "intro_en": "Hello",
-        "template": "parking",
-        "meme_ar": {"top_text": "فوق", "bottom_text": "تحت"},
-        "meme_en": {"top_text": "Top", "bottom_text": "Bottom"},
+        "memes": [opt("parking", 5, "one"), opt("beach", 10, "two"), opt("traffic", "7", "three")],
     }
     im = parse_intro_meme(data, ("traffic", "parking"))
-    assert im.template == "parking" and im.meme_en == {"top_text": "Top", "bottom_text": "Bottom"}
+    assert im.template == "traffic" and im.meme_en["top_text"] == "three"  # beach is not a template
+    assert len(im.options) == 2 and im.chosen == 1
     with pytest.raises(InvalidReply):
-        parse_intro_meme({**data, "template": "beach"}, ("traffic", "parking"))
+        parse_intro_meme({**data, "memes": [opt("beach", 9, "x")]}, ("traffic", "parking"))
 
 
 # ---------- writing ----------
@@ -186,10 +194,15 @@ def test_long_headline_gets_the_short_prompt(cars: Sector) -> None:
     ok = fc_reply(("prices up 5%", "new_fact", True, "raised fuel prices by 5%"))
     body = "Aramco raised fuel prices by 5% on Monday."
     llm = QueueLLM(
-        written(long_h, body), ok, written(long_h, body), ok, written(long_h, body), ok,
+        written(long_h, body),
+        ok,
+        written(long_h, body),
+        ok,
+        written(long_h, body),
+        ok,
         '{"headline": "Aramco raises fuel prices by 5%"}',
         ok,
-    )  # fmt: skip
+    )
     res = write_story(llm, prompts, PICK, "en")
     assert res.headline_shortened and res.written.headline == "Aramco raises fuel prices by 5%"
     assert res.problems_left == [] and "at most 8 words, in English" in llm.prompts[6]
@@ -214,8 +227,12 @@ def test_prompts_fill_every_placeholder(cars: Sector) -> None:
     render(load_prompt("factcheck.txt", cars), headline="h", body="b", title="t", text="x")
     render(
         load_prompt("headline_short.txt", cars),
-        max_words=8, language="English", words=9, headline="h", body="b",
-    )  # fmt: skip
+        max_words=8,
+        language="English",
+        words=9,
+        headline="h",
+        body="b",
+    )
     assert "fuel_station" in load_prompt("intro_meme.txt", cars)
 
 
@@ -242,7 +259,7 @@ def test_upsert_issue_numbers_and_locks(tmp_path: Path) -> None:
 ARTICLES = [
     ("Fuel prices rise 5% in Saudi Arabia", "Aramco raised fuel prices by 5% on Monday.", 20),
     ("Riyadh opens 12 new charging stations", "The city opened 12 charging stations.", 18),
-    ("Kuwait raises fines for phone use", "Kuwait raised the fine to 75 dinars.", 16),
+    ("Kuwait raises fines for phone use", "Kuwait raised the fine to 75 Kuwaiti dinars.", 16),
 ]
 
 
@@ -276,14 +293,20 @@ class RoutingLLM:
     def generate_json(self, prompt: str, schema: dict[str, Any]) -> str:
         if "fact-checker" in prompt:
             return '{"claims": []}'
+        if "state the same facts" in prompt:
+            return '{"mismatches": []}'
+        if "مدقق لغوي" in prompt:
+            texts = json.loads(prompt.split("النصوص (JSON):\n")[1].split("\n\nأجب")[0])
+            return json.dumps({"texts": texts}, ensure_ascii=False)
         if "same news event" in prompt:
             return '{"same": false}'
         if "intro_en" in prompt:
             cap = {"top_text": "a", "bottom_text": "b"}
-            return json.dumps(
-                {"intro_ar": "أهلًا", "intro_en": "Hi", "template": "traffic",
-                 "meme_ar": cap, "meme_en": cap}
-            )  # fmt: skip
+            memes = [
+                {"template": t, "idea": "i", "en": cap, "ar": cap, "funny": f}
+                for t, f in (("parking", 4), ("traffic", 8), ("showroom", 8))
+            ]
+            return json.dumps({"intro_ar": "أهلًا", "intro_en": "Hi", "memes": memes})
         fact = prompt.split("Text:\n" if "Text:\n" in prompt else "النص:\n")[1].split(".")[0]
         if "النسخة العربية" in prompt:
             nums = "".join(c for c in fact if c.isdigit())
@@ -307,6 +330,7 @@ def test_write_issue_end_to_end(cars: Sector, monkeypatch: pytest.MonkeyPatch) -
     assert content["issue_number"] == 1 and content["ar"]["dir"] == "rtl"
     assert [s["headline"] for s in content["en"]["stories"]] == ["Headline here"] * 3
     assert content["ar"]["meme"] == {"template": "traffic", "top_text": "a", "bottom_text": "b"}
+    assert [o["picked"] for o in content["meme_options"]] == [False, True, False]
     assert content["ar"]["stories"][0]["source_name"] == "عرب نيوز"
     assert content["en"]["stories"][0]["source_name"] == "Arab News"
     report = (out / "report.md").read_text("utf-8")
@@ -316,3 +340,79 @@ def test_write_issue_end_to_end(cars: Sector, monkeypatch: pytest.MonkeyPatch) -
         assert [r["position"] for r in rows] == [1, 2, 3]
         assert "75" in rows[2]["body_ar"]
         assert conn.execute("SELECT intro_en FROM issues").fetchone()[0] == "Hi"
+
+
+# ---------- proofreading and Arabic-English repair ----------
+
+
+def test_proofread_keeps_fixes_and_rejects_fact_changes() -> None:
+    from newsinsimple.write import proofread_ar
+
+    texts = {"a": "يهم من يستهلك وقودًا كثيرة في 2026", "b": "الغرامة 50 ألف ريال قطري", "c": "تمام"}
+    llm = QueueLLM(
+        json.dumps(
+            {
+                "texts": {
+                    "a": "يهم من يستهلك وقودًا كثيرًا في 2026",  # grammar fix: kept
+                    "b": "الغرامة 60 ألف ريال قطري",  # changed a number: rejected
+                    "c": "تمام",
+                }
+            },
+            ensure_ascii=False,
+        )
+    )
+    pr = proofread_ar(llm, "{{texts}}", texts)
+    assert pr.texts["a"].endswith("وقودًا كثيرًا في 2026") and pr.texts["b"] == texts["b"]
+    assert set(pr.changed) == {"a"} and set(pr.rejected) == {"b"}
+
+
+def test_write_pair_rewrites_the_wrong_language(cars: Sector) -> None:
+    from newsinsimple.write import Prompts, write_pair
+
+    pick = Pick(
+        article_id=2,
+        title="Qatar's new traffic law",
+        text="Motorists face up to 3 years in prison, "
+        "a fine of up to 50,000 Qatari riyals, or both.",
+        text_source="full",
+        published_at="2026-12-01T00:00:00+00:00",
+        url="https://gulfnews.com/x",
+        publisher="Gulf News",
+        lang="en",
+        scores={"country": "QA"},
+    )
+    ar_and = "غرامة تصل إلى 50 ألف ريال قطري و3 سنوات سجن للمخالفين في قطر"
+    ar_or = "غرامة تصل إلى 50 ألف ريال قطري أو سجن حتى 3 سنوات أو كلاهما"
+    en = "Fines of up to 50,000 Qatari riyals or 3 years in prison, or both."
+    mismatch = {
+        "aspect": "and_or",
+        "ar": ar_and,
+        "en": en,
+        "correct": "en",
+        "why": "or",
+        "article": "a fine of up to 50,000 Qatari riyals, or both",
+    }
+    llm = QueueLLM(
+        written("قانون مرور جديد في قطر", ar_and),
+        written("Qatar's new traffic law", en),
+        json.dumps({"texts": {"headline": "قانون مرور جديد في قطر", "body": ar_and}}),
+        json.dumps({"mismatches": [mismatch]}),
+        written("قانون مرور جديد في قطر", ar_or),  # the Arabic is rewritten, not the English
+        json.dumps({"texts": {"headline": "قانون مرور جديد في قطر", "body": ar_or}}),
+        json.dumps({"mismatches": []}),
+    )
+    prompts = Prompts(
+        write={
+            lang: WritePrompts(
+                render(load_prompt(f"write_{lang}.txt", cars), partial=True, style="S")
+            )
+            for lang in ("ar", "en")
+        },
+        proofread=load_prompt("proofread_ar.txt", cars),
+        crosslang=load_prompt("crosslang.txt", cars),
+    )
+    pair = write_pair(llm, prompts, pick)
+    assert pair.results["ar"].written.body == ar_or and pair.results["en"].written.body == en
+    assert pair.mismatches == [] and len(pair.first_mismatches) == 1
+    assert "The article says: 'a fine of up to 50,000 Qatari riyals, or both'" in llm.prompts[4]
+    assert not llm.replies

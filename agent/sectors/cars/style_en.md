@@ -1,5 +1,10 @@
 # Style examples for the cars sector
 
+## Gulf English for cars
+- petrol (never gas or gasoline; الجازولين in UAE news is petrol), petrol station, diesel
+- licence (noun), tyre, car park, roundabout, motorway or highway
+- Money outside Saudi Arabia names its country: 3.09 UAE dirhams a litre, 50,000 Qatari riyals.
+
 ## 10 good sentences
 1. Toyota is recalling Land Cruiser models in Saudi Arabia over an airbag fault.
 2. If you own one, the dealer will fix it for free.

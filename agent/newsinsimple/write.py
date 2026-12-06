@@ -20,10 +20,11 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import re
 import sqlite3
 import sys
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -38,11 +39,15 @@ from newsinsimple.checks import (
     NEW_FACT,
     CheckReport,
     Claim,
+    Mismatch,
     StoryDraft,
     Written,
     count_words,
+    crosslang,
     factcheck,
     local_problems,
+    numbers_in,
+    quote_in_text,
     run_checks,
     same_event,
 )
@@ -83,16 +88,25 @@ def intro_schema(templates: Sequence[str]) -> dict[str, Any]:
     template: dict[str, Any] = {"type": "string"}
     if templates:
         template["enum"] = list(templates)
+    option = {
+        "type": "object",
+        "properties": {
+            "template": template,
+            "idea": {"type": "string"},
+            "en": _CAPTION,
+            "ar": _CAPTION,
+            "funny": {"type": "integer", "minimum": 1, "maximum": 10},
+        },
+        "required": ["template", "idea", "en", "ar", "funny"],
+    }
     return {
         "type": "object",
         "properties": {
             "intro_en": {"type": "string"},
             "intro_ar": {"type": "string"},
-            "template": template,
-            "meme_en": _CAPTION,
-            "meme_ar": _CAPTION,
+            "memes": {"type": "array", "items": option, "minItems": 3, "maxItems": 3},
         },
-        "required": ["intro_en", "intro_ar", "template", "meme_en", "meme_ar"],
+        "required": ["intro_en", "intro_ar", "memes"],
     }
 
 
@@ -114,6 +128,11 @@ class Pick:
     @property
     def facts(self) -> str:
         return f"{self.title}\n{self.text}"
+
+    @property
+    def country(self) -> str:
+        """Where the story happens, from the rank step's scores ("" when unknown)."""
+        return str(self.scores.get("country") or "").upper()
 
 
 def load_picks(conn: sqlite3.Connection, week: str) -> list[Pick]:
@@ -209,13 +228,14 @@ def _factcheck(llm: LLM, prompts: WritePrompts, w: Written, pick: Pick) -> list[
         return None
 
 
-def write_story(llm: LLM, prompts: WritePrompts | str, pick: Pick, lang: str) -> WriteResult:
+def write_story(
+    llm: LLM, prompts: WritePrompts | str, pick: Pick, lang: str, feedback: str = ""
+) -> WriteResult:
     """Write one story in one language. A reply that breaks a rule the code can see, or that
     the factcheck flags, is sent back with the problems (REWRITES times at most). A headline
     still too long after that gets a dedicated shortening prompt."""
     if isinstance(prompts, str):
         prompts = WritePrompts(prompts)
-    feedback = ""
     problems: list[str] = []
     claims: list[Claim] | None = None
     written: Written | None = None
@@ -230,7 +250,7 @@ def write_story(llm: LLM, prompts: WritePrompts | str, pick: Pick, lang: str) ->
             feedback=feedback,
         )
         written = ask_json(llm, prompt, WRITE_SCHEMA, parse_written)
-        problems = local_problems(written, lang, pick.facts)
+        problems = local_problems(written, lang, pick.facts, pick.country)
         claims = None
         if not [p for p in problems if not p.startswith(HEADLINE_PROBLEM)]:
             claims = _factcheck(llm, prompts, written, pick)
@@ -243,7 +263,7 @@ def write_story(llm: LLM, prompts: WritePrompts | str, pick: Pick, lang: str) ->
 
     shortened = False
     if count_words(written.headline) > MAX_HEADLINE_WORDS and prompts.headline:
-        short = shorten_headline(llm, prompts.headline, written, lang, pick.facts)
+        short = shorten_headline(llm, prompts.headline, written, lang, pick.facts, pick.country)
         if short:
             written, shortened = Written(short, written.body, written.source_name), True
             problems = [p for p in problems if not p.startswith(HEADLINE_PROBLEM)]
@@ -255,7 +275,9 @@ def write_story(llm: LLM, prompts: WritePrompts | str, pick: Pick, lang: str) ->
     return WriteResult(written, attempt, left, claims, shortened)
 
 
-def shorten_headline(llm: LLM, template: str, w: Written, lang: str, facts: str) -> str | None:
+def shorten_headline(
+    llm: LLM, template: str, w: Written, lang: str, facts: str, country: str | None = None
+) -> str | None:
     """A headline of at most MAX_HEADLINE_WORDS words that keeps the rules, or None."""
     for _ in range(HEADLINE_TRIES):
         prompt = render(
@@ -273,11 +295,105 @@ def shorten_headline(llm: LLM, template: str, w: Written, lang: str, facts: str)
         except InvalidReply:
             continue
         candidate = Written(short, w.body, w.source_name)
-        if short and not local_problems(candidate, lang, facts):
+        if short and not local_problems(candidate, lang, facts, country):
             log.info("Headline shortened: %r -> %r", w.headline, short)
             return short
     log.warning("Headline still over %d words: %r", MAX_HEADLINE_WORDS, w.headline)
     return None
+
+
+# ---------- Arabic proofreading ----------
+
+
+def proofread_schema(keys: Sequence[str]) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": {
+            "texts": {
+                "type": "object",
+                "properties": {k: {"type": "string"} for k in keys},
+                "required": list(keys),
+            }
+        },
+        "required": ["texts"],
+    }
+
+
+def proofread_ok(before: str, after: str) -> bool:
+    """The proofread text may fix grammar only: same numbers, same Latin words, about the same
+    length, and almost the same words."""
+    if not after.strip():
+        return False
+
+    def nums(t: str) -> list[str]:
+        return sorted(c for _, canon, _ in numbers_in(t) for c in canon)
+
+    def latin(t: str) -> list[str]:
+        return sorted(re.findall(r"[A-Za-z][A-Za-z0-9.\-]*", t))
+
+    nb, na = count_words(before), count_words(after)
+    return (
+        nums(before) == nums(after)
+        and latin(before) == latin(after)
+        and 0.8 * nb <= na <= 1.25 * nb + 1
+        and quote_in_text(after, before, 0.6)
+        and quote_in_text(before, after, 0.6)
+    )
+
+
+@dataclass(frozen=True)
+class Proofread:
+    texts: dict[str, str]
+    changed: dict[str, tuple[str, str]]  # key: (before, after) for each accepted change
+    rejected: dict[str, str]  # key: the rejected proposal (it changed facts or length)
+
+
+def proofread_ar(llm: LLM, template: str, texts: dict[str, str]) -> Proofread:
+    """Grammar and agreement only. A proposal that changes numbers, names or length is
+    rejected and the text kept."""
+    texts = {k: v for k, v in texts.items() if v.strip()}
+    if not texts:
+        return Proofread({}, {}, {})
+    prompt = render(template, texts=json.dumps(texts, ensure_ascii=False, indent=1))
+    try:
+        reply = ask_json(llm, prompt, proofread_schema(list(texts)), lambda d: d["texts"])
+    except (InvalidReply, httpx.HTTPError) as e:
+        log.warning("Proofreading failed: %s", e)
+        return Proofread(dict(texts), {}, {})
+    out, changed, rejected = dict(texts), {}, {}
+    for k, before in texts.items():
+        after = " ".join(str(reply.get(k, "")).split()) if isinstance(reply, dict) else ""
+        if not after or after == before:
+            continue
+        if proofread_ok(before, after):
+            out[k], changed[k] = after, (before, after)
+        else:
+            rejected[k] = after
+    return Proofread(out, changed, rejected)
+
+
+# ---------- Arabic and English agree ----------
+
+CROSSLANG_FIXES = 1  # rounds of rewriting the wrong version when the two disagree
+
+
+def mismatch_feedback(m: Mismatch, lang: str) -> str:
+    mine = m.ar if lang == "ar" else m.en
+    other = m.en if lang == "ar" else m.ar
+    return (
+        f"This sentence disagrees with the article ({m.aspect}): {mine!r}. "
+        f"The article says: {m.article!r}. The other edition says: {other!r}. "
+        "Write the fact exactly as the article has it."
+    )
+
+
+@dataclass(frozen=True)
+class MemeOption:
+    template: str
+    idea: str
+    en: dict[str, str]
+    ar: dict[str, str]
+    funny: int
 
 
 @dataclass(frozen=True)
@@ -287,24 +403,51 @@ class IntroMeme:
     template: str
     meme_ar: dict[str, str]
     meme_en: dict[str, str]
+    options: tuple[MemeOption, ...] = ()
+    chosen: int = 0  # index of the picked option
+
+
+MEME_OPTIONS = 3
+
+
+def _caption(v: Any) -> dict[str, str]:
+    if not isinstance(v, dict):
+        raise InvalidReply("meme caption is not an object")
+    out = {k: " ".join(str(v.get(k, "")).split()) for k in ("top_text", "bottom_text")}
+    if not any(out.values()):
+        raise InvalidReply("empty meme caption")
+    return out
 
 
 def parse_intro_meme(data: dict[str, Any], templates: Sequence[str]) -> IntroMeme:
-    template = str(data["template"]).strip()
-    if templates and template not in templates:
-        raise InvalidReply(f"unknown meme template {template!r}")
-
-    def caption(v: Any) -> dict[str, str]:
-        if not isinstance(v, dict):
-            raise InvalidReply("meme caption is not an object")
-        return {k: " ".join(str(v.get(k, "")).split()) for k in ("top_text", "bottom_text")}
-
+    """The intro lines and the funniest of the meme options (by the model's own rating;
+    the first one wins a tie)."""
     intro_ar, intro_en = (" ".join(str(data[k]).split()) for k in ("intro_ar", "intro_en"))
     if not intro_ar or not intro_en:
         raise InvalidReply("empty intro")
-    return IntroMeme(
-        intro_ar, intro_en, template, caption(data["meme_ar"]), caption(data["meme_en"])
-    )
+    raw = data["memes"]
+    if not isinstance(raw, list) or not raw:
+        raise InvalidReply("no meme options")
+    options = []
+    for it in raw[:MEME_OPTIONS]:
+        if not isinstance(it, dict):
+            continue
+        template = str(it.get("template", "")).strip()
+        if templates and template not in templates:
+            continue
+        try:
+            funny = max(1, min(10, int(it.get("funny", 1))))
+        except (TypeError, ValueError):
+            funny = 1
+        idea = " ".join(str(it.get("idea", "")).split())
+        options.append(
+            MemeOption(template, idea, _caption(it.get("en")), _caption(it.get("ar")), funny)
+        )
+    if not options:
+        raise InvalidReply("no valid meme option")
+    best = max(range(len(options)), key=lambda i: (options[i].funny, -i))
+    b = options[best]
+    return IntroMeme(intro_ar, intro_en, b.template, b.ar, b.en, tuple(options), best)
 
 
 def write_intro_meme(
@@ -336,6 +479,69 @@ def edition_extras(im: IntroMeme | None) -> dict[str, dict[str, str]]:
         }
         for lang in LANGS
     }
+
+
+@dataclass(frozen=True)
+class Prompts:
+    write: dict[str, WritePrompts]
+    proofread: str
+    crosslang: str
+
+
+@dataclass(frozen=True)
+class Pair:
+    results: dict[str, WriteResult]  # by language, after proofreading and repairs
+    mismatches: list[Mismatch] | None  # the final comparison; None if it could not run
+    first_mismatches: list[Mismatch]  # what the first comparison found (fixed or not)
+    proofread: Proofread
+
+
+def _proofread_story(llm: LLM, tpl: str, res: WriteResult) -> tuple[WriteResult, Proofread]:
+    pr = proofread_ar(llm, tpl, {"headline": res.written.headline, "body": res.written.body})
+    if not pr.changed:
+        return res, pr
+    w = Written(pr.texts["headline"], pr.texts["body"], res.written.source_name)
+    return replace(res, written=w), pr
+
+
+def _compare(
+    llm: LLM, tpl: str, results: dict[str, WriteResult], pick: Pick
+) -> list[Mismatch] | None:
+    try:
+        return crosslang(
+            llm, tpl, results["ar"].written, results["en"].written, pick.title, pick.text
+        )
+    except (InvalidReply, httpx.HTTPError) as e:
+        log.warning("Cross-language check failed for %r: %s", pick.title[:50], e)
+        return None
+
+
+def write_pair(llm: LLM, prompts: Prompts, pick: Pick) -> Pair:
+    """Both editions of one story: write each from the article, proofread the Arabic, compare
+    the two fact by fact, and rewrite the version the article contradicts."""
+    results = {lang: write_story(llm, prompts.write[lang], pick, lang) for lang in LANGS}
+    results["ar"], pr = _proofread_story(llm, prompts.proofread, results["ar"])
+    mismatches = _compare(llm, prompts.crosslang, results, pick)
+    first = list(mismatches or [])
+    for _ in range(CROSSLANG_FIXES):
+        if not mismatches:
+            break
+        for lang in LANGS:
+            wrong = [m for m in mismatches if lang in m.wrong_langs]
+            if not wrong:
+                continue
+            log.info("Story %r: fixing %s (%s)", pick.title[:50], lang, [m.aspect for m in wrong])
+            fb = feedback_text(results[lang].written, [mismatch_feedback(m, lang) for m in wrong])
+            fixed = write_story(llm, prompts.write[lang], pick, lang, feedback=fb)
+            fixed = replace(fixed, attempts=results[lang].attempts + fixed.attempts)
+            if lang == "ar":
+                fixed, more = _proofread_story(llm, prompts.proofread, fixed)
+                pr = Proofread(
+                    more.texts, {**pr.changed, **more.changed}, {**pr.rejected, **more.rejected}
+                )
+            results[lang] = fixed
+        mismatches = _compare(llm, prompts.crosslang, results, pick)
+    return Pair(results, mismatches, first, pr)
 
 
 # ---------- the issue in the database ----------
@@ -439,6 +645,19 @@ def content_json(
         "model": model,
         "ar": edition("ar"),
         "en": edition("en"),
+        "meme_options": [
+            {
+                "template": o.template,
+                "idea": o.idea,
+                "funny": o.funny,
+                "en": o.en,
+                "ar": o.ar,
+                "picked": i == im.chosen,
+            }
+            for i, o in enumerate(im.options)
+        ]
+        if im
+        else [],
         "checks": rep.to_dict(),
     }
 
@@ -455,6 +674,8 @@ def report_md(
     im: IntroMeme | None,
     rep: CheckReport,
     timer: Timer,
+    pairs: dict[int, Pair] | None = None,
+    intro_pr: Proofread | None = None,
 ) -> str:
     out = [
         f"# Issue {number} draft: {slug} ({sector.newsletter_name_en}, sector {sector.id})",
@@ -512,6 +733,25 @@ def report_md(
                     "UNSUPPORTED" if c.flagged else ("ok" if c.kind == NEW_FACT else "explanation")
                 )
                 out.append(f"- [{mark}] {c.claim}  \n  article: {c.evidence}")
+        pair = (pairs or {}).get(s.position)
+        if pair:
+            out += ["", "**Arabic proofreading**", ""]
+            out += [f"- {k}: {b} → {a}" for k, (b, a) in pair.proofread.changed.items()] or [
+                "- no changes"
+            ]
+            out += [
+                f"- rejected (changed facts or length), {k}: {a}"
+                for k, a in pair.proofread.rejected.items()
+            ]
+            out += ["", "**Arabic ↔ English comparison**", ""]
+            for m in pair.first_mismatches:
+                out.append(f"- found and sent back to rewrite: {m.line()}")
+            if pair.mismatches is None:
+                out.append("- final comparison could not run")
+            elif not pair.mismatches:
+                out.append("- final: the two editions agree")
+            for m in pair.mismatches or []:
+                out.append(f"- STILL DIFFERENT: {m.line()}")
     out += ["", "## Intro and meme", ""]
     if im:
         out += [
@@ -520,7 +760,21 @@ def report_md(
             f"- Meme template: `{im.template}`",
             f"- Meme (ar): {im.meme_ar['top_text']} / {im.meme_ar['bottom_text']}",
             f"- Meme (en): {im.meme_en['top_text']} / {im.meme_en['bottom_text']}",
+            "",
+            "Meme options (the model rated each; the funniest was picked):",
+            "",
         ]
+        for i, o in enumerate(im.options):
+            pick_mark = " ← picked" if i == im.chosen else ""
+            out += [
+                f"{i + 1}. `{o.template}`, funny {o.funny}/10{pick_mark}: {o.idea}  ",
+                f"   EN: {o.en['top_text']} / {o.en['bottom_text']}  ",
+                f"   AR: {o.ar['top_text']} / {o.ar['bottom_text']}",
+            ]
+        if intro_pr and (intro_pr.changed or intro_pr.rejected):
+            out += ["", "Arabic proofreading of the intro and meme:", ""]
+            out += [f"- {k}: {b} → {a}" for k, (b, a) in intro_pr.changed.items()]
+            out += [f"- rejected, {k}: {a}" for k, a in intro_pr.rejected.items()]
     else:
         out.append("- Not written (no valid model reply).")
     out += ["", "## Time per step", ""]
@@ -557,24 +811,30 @@ def write_issue(
 
         fc_tpl = load_prompt("factcheck.txt", sector)
         short_tpl = load_prompt("headline_short.txt", sector)
-        prompts = {
-            lang: WritePrompts(
-                render(
-                    load_prompt(f"write_{lang}.txt", sector),
-                    partial=True,
-                    style=style_guide(sector, lang),
-                ),
-                fc_tpl,
-                short_tpl,
-            )
-            for lang in LANGS
-        }
+        prompts = Prompts(
+            write={
+                lang: WritePrompts(
+                    render(
+                        load_prompt(f"write_{lang}.txt", sector),
+                        partial=True,
+                        style=style_guide(sector, lang),
+                    ),
+                    fc_tpl,
+                    short_tpl,
+                )
+                for lang in LANGS
+            },
+            proofread=load_prompt("proofread_ar.txt", sector),
+            crosslang=load_prompt("crosslang.txt", sector),
+        )
         outlets = load_outlet_names()
         attempts: dict[tuple[int, str], WriteResult] = {}
+        pairs: dict[int, Pair] = {}
         stories: list[StoryDraft] = []
         for pos, pick in enumerate(picks, 1):
+            pair = pairs[pos] = write_pair(llm, prompts, pick)
             for lang in LANGS:
-                attempts[(pos, lang)] = write_story(llm, prompts[lang], pick, lang)
+                attempts[(pos, lang)] = pair.results[lang]
             outlet = outlet_for_url(pick.url, outlets)
             if outlet is None:
                 log.warning("No outlet name for %s: add it to agent/outlets.yaml", pick.url)
@@ -596,10 +856,11 @@ def write_issue(
                     ar=named("ar"),
                     en=named("en"),
                     source_domain=bare_domain(pick.url),
+                    country=pick.country,
                 )
             )
             log.info("Wrote story %d: %s", pos, stories[-1].en.headline)
-        timer.lap("write + factcheck")
+        timer.lap("write, factcheck, proofread, compare")
 
         try:
             im: IntroMeme | None = write_intro_meme(
@@ -608,6 +869,26 @@ def write_issue(
         except InvalidReply as e:
             log.warning("Intro and meme failed: %s", e)
             im = None
+        intro_pr = None
+        if im:
+            intro_pr = proofread_ar(
+                llm,
+                prompts.proofread,
+                {
+                    "intro": im.intro_ar,
+                    "meme_top": im.meme_ar["top_text"],
+                    "meme_bottom": im.meme_ar["bottom_text"],
+                },
+            )
+            t = intro_pr.texts
+            im = replace(
+                im,
+                intro_ar=t.get("intro", im.intro_ar),
+                meme_ar={
+                    "top_text": t.get("meme_top", im.meme_ar["top_text"]),
+                    "bottom_text": t.get("meme_bottom", im.meme_ar["bottom_text"]),
+                },
+            )
         save_issue(conn, issue_id, stories, im)
         timer.lap("intro + meme")
 
@@ -620,6 +901,7 @@ def write_issue(
             same=lambda a, b: same_event(llm, same_tpl, a, b),
             factchecks=factchecks,
             extras=edition_extras(im),
+            crosslangs={pos: pair.mismatches for pos, pair in pairs.items()},
             **kwargs,
         )
         timer.lap("checks")
@@ -631,7 +913,19 @@ def write_issue(
         json.dumps(content, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     report = report_md(
-        slug, number, sector, model, picks, stories, attempts, factchecks, im, rep, timer
+        slug,
+        number,
+        sector,
+        model,
+        picks,
+        stories,
+        attempts,
+        factchecks,
+        im,
+        rep,
+        timer,
+        pairs,
+        intro_pr,
     )
     (out_dir / "report.md").write_text(report, encoding="utf-8")
     print_summary(rep, out_dir)

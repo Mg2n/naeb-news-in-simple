@@ -1,0 +1,33 @@
+You check that the Arabic and English versions of one news story state the same facts. Both were written separately from the article below.
+
+Compare them fact by fact:
+- numbers, amounts and currencies
+- "and" versus "or" (a fine AND jail is not a fine OR jail; "or both" matters)
+- "up to" versus an exact amount
+- who did it, and who it applies to
+- where it happens
+- when it happens or starts
+
+A mismatch is a fact the two versions state differently, so they cannot both be right. A fact that only one version mentions is NOT a mismatch. Different wording, order or style is NOT a mismatch.
+
+For each mismatch give:
+- aspect: one of numbers, and_or, who, where, when, other
+- ar: the Arabic sentence, copied exactly
+- en: the English sentence, copied exactly
+- article: the article sentence about this fact, copied word for word in the article's language, or "not found"
+- correct: which version matches the article: "ar", "en" or "neither"
+- why: one short line in English
+
+If the two versions agree, return an empty list.
+
+Arabic headline: {{ar_headline}}
+Arabic body: {{ar_body}}
+
+English headline: {{en_headline}}
+English body: {{en_body}}
+
+Article title: {{title}}
+Article text:
+{{text}}
+
+Reply with JSON only: {"mismatches": [{"aspect": "...", "ar": "...", "en": "...", "article": "...", "correct": "...", "why": "..."}]}

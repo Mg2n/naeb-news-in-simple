@@ -179,6 +179,7 @@ def checks_of(stories: list[StoryDraft], **kw: object):  # type: ignore[no-untyp
         "status_of": ok_link,
         "same": lambda a, b: False,
         "factchecks": no_claims(stories),
+        "crosslangs": {s.position: [] for s in stories},
     }
     args.update(kw)
     return run_checks(stories, NOW, **args)  # type: ignore[arg-type]
@@ -229,7 +230,7 @@ def test_same_event_fails_and_warnings_stay_separate() -> None:
 def test_too_few_stories_and_missing_model_checks() -> None:
     rep = run_checks([story(1)], NOW, status_of=ok_link)
     assert any("1 stories, need 3" in f.message for f in rep.failures)
-    assert {f.check for f in rep.warnings} == {"same-event", "factcheck"}
+    assert {f.check for f in rep.warnings} == {"same-event", "factcheck", "cross-language"}
 
 
 def test_local_problems_feed_the_rewrite() -> None:
@@ -332,3 +333,124 @@ def test_explanation_naming_a_place_the_article_does_not_name_is_flagged() -> No
         ("This matters to drivers in Qatar", False),
     ]  # the third claim is not in the summary: the model made it up, so it is dropped
     assert "the Gulf" in claims[0].why
+
+
+# ---------- currencies ----------
+
+
+@pytest.mark.parametrize(
+    ("text", "lang", "country", "bare"),
+    [
+        ("غرامات تصل إلى 50 ألف ريال و3 سنوات", "ar", "QA", ["ريال"]),
+        ("غرامات تصل إلى 50 ألف ريال قطري", "ar", "QA", []),
+        ("غرامة ٥٠ ألف ريالًا قطريًا", "ar", "QA", []),
+        ("سعر 50 ألف ريال", "ar", "SA", []),
+        ("3.09 درهم للتر", "ar", "AE", ["درهم"]),
+        ("3.09 درهم إماراتي للتر", "ar", "AE", []),
+        ("75 دينارًا", "ar", "KW", ["دينارًا"]),
+        ("fines of up to 50,000 riyals", "en", "QA", ["riyals"]),
+        ("fines of up to 50,000 Qatari riyals", "en", "QA", []),
+        ("a SAR 50,000 fine, or 50,000 riyals", "en", "SA", []),
+        ("3.09 dirhams a litre", "en", "AE", ["dirhams"]),
+        ("3.09 UAE dirhams a litre", "en", "AE", []),
+        ("a fine in riyals", "en", "QA", []),  # no amount
+        ("costs 40,000 riyals", "en", "", ["riyals"]),  # unknown country is not Saudi
+    ],
+)
+def test_bare_currencies(text: str, lang: str, country: str, bare: list[str]) -> None:
+    from newsinsimple.checks import bare_currencies
+
+    assert bare_currencies(text, lang, country) == bare
+
+
+def test_currency_check_fails_outside_saudi() -> None:
+    s2 = story(
+        2,
+        country="QA",
+        article_text="Fines rose to 50,000 Qatari riyals in Doha, up 5%.",
+        en=Written("Qatar fines rise", "Fines rose to 50,000 riyals in Doha. " * 3, "S"),
+    )
+    rep = checks_of([story(1, country="SA"), s2, story(3, country="SA")])
+    assert [(f.check, f.story, f.lang) for f in rep.failures] == [("currency", 2, "en")]
+
+
+# ---------- Arabic and English agree ----------
+
+
+def test_crosslang_mismatch_fails_with_both_sentences_and_the_article() -> None:
+    from newsinsimple.checks import Mismatch, parse_crosslang
+
+    ar, en = (
+        "غرامة 50 ألف ريال قطري و3 سنوات سجن",
+        "a fine of 50,000 Qatari riyals or three years in jail",
+    )
+    found = parse_crosslang(
+        {
+            "mismatches": [
+                {
+                    "aspect": "and_or",
+                    "ar": ar,
+                    "en": en,
+                    "correct": "en",
+                    "why": "article says or",
+                    "article": "up to three years in prison, "
+                    "fines of up to 50,000 Qatari riyals, or both",
+                },
+                {
+                    "aspect": "numbers",
+                    "ar": "جملة غير موجودة إطلاقا هنا",
+                    "en": en,
+                    "correct": "en",
+                    "article": "x",
+                    "why": "",
+                },
+            ]
+        },
+        ar,
+        en,
+    )
+    assert len(found) == 1 and found[0].wrong_langs == ("ar",)  # the made-up one is dropped
+    stories = [story(1), story(2), story(3)]
+    rep = checks_of(stories, crosslangs={1: [], 2: found, 3: []})
+    assert len(rep.failures) == 1
+    msg = rep.failures[0].message
+    assert ar in msg and en in msg and "or both" in msg and rep.failures[0].story == 2
+    assert Mismatch("who", "a", "b", "c", "neither").wrong_langs == ("ar", "en")
+
+
+def test_meme_repeating_a_headline_is_a_warning() -> None:
+    stories = [story(1), story(2), story(3)]
+    rep = checks_of(stories, extras={"en": {"meme top text": "Fuel prices rise in Riyadh"}})
+    assert {(f.check, f.lang) for f in rep.warnings} == {("meme", "en")}
+
+
+def test_crosslang_drops_omissions_but_keeps_real_conflicts() -> None:
+    from newsinsimple.checks import is_omission
+
+    article = "Petrol fell 22% and diesel 11%. Special 95 costs 3.16 dirhams. Starts on 1 December."
+    ar_price, en_pct = "الجازولين 95 بسعر 3.16 درهم إماراتي", "Petrol fell 22% and diesel 11%."
+    assert is_omission("numbers", ar_price, en_pct, article)  # different facts, both true
+    assert is_omission("when", "يهمك لأن التعبئة أرخص", "Cheaper fuel for drivers", article)
+    assert not is_omission("numbers", "انخفض 22%", "fell 12%", article)  # a real conflict
+    assert not is_omission("numbers", "3 سنوات", "three years or 5 years", article)
+    assert not is_omission("and_or", "غرامة وسجن", "a fine or jail", article)
+    assert is_omission("numbers", "انخفض 22%", "fell by 22%", article)  # they agree
+    assert is_omission("when", "يهمك إذا كنت في قطر", "The law starts on 19 December", article)
+
+
+def test_crosslang_drops_neither_except_and_or() -> None:
+    from newsinsimple.checks import parse_crosslang
+
+    def m(aspect: str, correct: str) -> dict:
+        return {
+            "aspect": aspect,
+            "ar": "سانتافي وأيونيك",
+            "en": "Santa Fe models",
+            "article": "x",
+            "correct": correct,
+            "why": "",
+        }
+
+    data = {"mismatches": [m("who", "neither"), m("and_or", "neither"), m("who", "en")]}
+    found = parse_crosslang(data, "سانتافي وأيونيك", "Santa Fe models")
+    assert [(f.aspect, f.correct) for f in found] == [("and_or", "neither"), ("who", "en")]

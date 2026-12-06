@@ -7,7 +7,8 @@ We write for an ordinary reader in Saudi Arabia and the Gulf who reads the newsl
 - Short sentences: one idea per sentence. Common words, no jargon. If a technical word is needed, explain it in a few words.
 - Speak to the reader when it helps: "If you are thinking of buying...", "Check whether...".
 - Light humor is allowed in one sentence at most, as long as it mocks no one and does not change the facts.
-- Use the names Gulf readers use: Saudi Arabia, the UAE, Riyadh, Jeddah, riyals (SAR), dirhams (AED).
+- Write Gulf English: British spelling (licence, centre, colour) and the words people in the Gulf use. The sector examples list the sector's own words.
+- Use the names Gulf readers use: Saudi Arabia, the UAE, Riyadh, Jeddah. Money that is not Saudi names its country: Qatari riyals, UAE dirhams.
 
 ## Names
 - Write company, model and product names exactly as the article spells them.

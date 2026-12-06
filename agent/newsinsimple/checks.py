@@ -13,6 +13,10 @@ Failures:
   sentences (Latin names of companies and products are fine), or any field of the English
   edition has Arabic text
 - two stories cover the same event
+- an amount of money whose currency does not name its country when it is not Saudi (a bare
+  ريال or riyals outside a Saudi story; any bare dirham or dinar)
+- the Arabic and English versions of a story state a fact differently (numbers, and/or, who,
+  where, when): prompts/crosslang.txt
 - a story's link domain has no outlet name in agent/outlets.yaml
 - the factcheck prompt finds a new fact (a name, website, service, number, date, place,
   promise ...) that the article does not support; the editor's explanations of why the news
@@ -20,7 +24,7 @@ Failures:
 Warnings: headline over 8 words (after the writer's rewrites and a shortening prompt), a very
 short body, a story written from the feed summary only, a missing date, a factcheck evidence
 quote that is not in the article, a link that still points at Google News, many Latin words in
-the Arabic body, a check that could not run.
+the Arabic body, a meme that repeats a headline, a check that could not run.
 """
 
 from __future__ import annotations
@@ -78,6 +82,7 @@ class StoryDraft:
     ar: Written
     en: Written
     source_domain: str = ""  # the link's domain, for the "add it to outlets.yaml" message
+    country: str = ""  # where the story happens (2-letter code from the rank step), "" unknown
 
     def written(self, lang: str) -> Written:
         return self.ar if lang == "ar" else self.en
@@ -353,6 +358,88 @@ def missing_numbers(body: str, article: str) -> list[str]:
     return missing
 
 
+# ---------- currencies ----------
+
+HOME_CURRENCY_COUNTRY = "SA"  # a bare riyal (ريال, riyals) means Saudi riyals
+_CUR_AR = re.compile(r"(?<![^\W\d_])[وبل]?(ريال\S*|درهم\S*|دراهم|دينار\S*|دنانير)(?:\s+(\S+))?")
+_CUR_EN = re.compile(r"(?:(\S+)\s+)?\b(riyals?|dirhams?|dinars?)\b", re.IGNORECASE)
+_AR_QUALIFIERS = (
+    "قطر",
+    "عمان",
+    "سعود",
+    "امارات",
+    "اماراتي",
+    "كويت",
+    "بحرين",
+    "اردن",
+    "مصري",
+    "عراق",
+    "ليبي",
+    "جزائر",
+    "مغرب",
+    "تونس",
+)
+_EN_QUALIFIERS = (
+    "qatari",
+    "omani",
+    "saudi",
+    "uae",
+    "emirati",
+    "kuwaiti",
+    "bahraini",
+    "jordanian",
+    "iraqi",
+    "libyan",
+    "algerian",
+    "moroccan",
+    "tunisian",
+)
+_MONEY_BEFORE = re.compile(
+    r"(?:\d|ألف|الف|آلاف|مليون|مليار|thousand|million|billion)\S*\s*(?:\S+\s+){0,2}$",
+    re.IGNORECASE,
+)
+
+
+def bare_currencies(text: str, lang: str, country: str) -> list[str]:
+    """Amounts whose currency does not name its country when it must: a riyal outside a Saudi
+    story ("50 ألف ريال" about Qatar), and any dirham or dinar ("3.09 dirhams"). An unknown
+    country counts as not Saudi. Returns the currency words as written."""
+    western = to_western_digits(text)
+    found = []
+    if lang == "ar":
+        for m in _CUR_AR.finditer(western):
+            word, nxt = m.group(1), fold_arabic(m.group(2) or "").removeprefix("ال")
+            if not _MONEY_BEFORE.search(western[: m.start()]):
+                continue
+            if any(nxt.startswith(fold_arabic(q)) for q in _AR_QUALIFIERS):
+                continue
+            if word.startswith("ريال") and country == HOME_CURRENCY_COUNTRY:
+                continue
+            found.append(word)
+    else:
+        for m in _CUR_EN.finditer(western):
+            prev, word = (m.group(1) or "").lower().strip("(,"), m.group(2)
+            before = western[: m.start(2)]
+            if not _MONEY_BEFORE.search(before.rstrip() + " ") and not re.search(
+                r"\d", before[-25:]
+            ):
+                continue
+            if prev in _EN_QUALIFIERS:
+                continue
+            if word.lower().startswith("riyal") and country == HOME_CURRENCY_COUNTRY:
+                continue
+            found.append(word)
+    return found
+
+
+def currency_problem(found: list[str], lang: str) -> str:
+    example = "ريال قطري، درهم إماراتي" if lang == "ar" else "Qatari riyals, UAE dirhams"
+    return (
+        f"Name the country of each currency ({', '.join(found)}): write it like {example}. "
+        "A bare riyal means Saudi riyals."
+    )
+
+
 # ---------- dates and links ----------
 
 
@@ -553,6 +640,123 @@ def factcheck(
     )
 
 
+CROSSLANG_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "mismatches": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "aspect": {
+                        "type": "string",
+                        "enum": ["numbers", "and_or", "who", "where", "when", "other"],
+                    },
+                    "ar": {"type": "string"},
+                    "en": {"type": "string"},
+                    "article": {"type": "string"},
+                    "correct": {"type": "string", "enum": ["ar", "en", "neither"]},
+                    "why": {"type": "string"},
+                },
+                "required": ["aspect", "ar", "en", "article", "correct", "why"],
+            },
+        }
+    },
+    "required": ["mismatches"],
+}
+
+
+@dataclass(frozen=True)
+class Mismatch:
+    """A fact the Arabic and English versions of one story state differently."""
+
+    aspect: str
+    ar: str
+    en: str
+    article: str
+    correct: str  # "ar", "en" or "neither": which version matches the article
+    why: str = ""
+
+    @property
+    def wrong_langs(self) -> tuple[str, ...]:
+        return {"ar": ("en",), "en": ("ar",)}.get(self.correct, ("ar", "en"))
+
+    def line(self) -> str:
+        return (
+            f"{self.aspect} mismatch: AR {self.ar!r} vs EN {self.en!r}; "
+            f"article: {self.article!r}; correct: {self.correct}"
+            + (f" ({self.why})" if self.why else "")
+        )
+
+
+def is_omission(aspect: str, ar: str, en: str, article: str) -> bool:
+    """A "numbers" or "when" mismatch that is not a contradiction: one sentence has no number
+    (a fact left out), both cite the same numbers (they agree), or they cite different numbers
+    that are all in the article (different facts)."""
+    if aspect not in ("numbers", "when"):
+        return False
+    a, e = number_forms(ar), number_forms(en)
+    if not a or not e or a == e:
+        return True
+    known = number_forms(article) if article else set()
+    return not (a & e) and bool(known) and (a | e) <= known
+
+
+def parse_crosslang(
+    data: dict[str, Any], ar: str = "", en: str = "", article: str = ""
+) -> list[Mismatch]:
+    """Mismatches from the model's reply. Dropped: one whose sentences are not in the two
+    versions (the model made them up), one that is not a contradiction (is_omission), and one
+    where the model says neither version matches the article (both left a fact out), except
+    and/or, where "neither" usually means both lost an "or both"."""
+    items = data["mismatches"]
+    if not isinstance(items, list):
+        raise InvalidReply("mismatches is not a list")
+    out = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        m_ar, m_en = (" ".join(str(it.get(k, "")).split()) for k in ("ar", "en"))
+        if not m_ar or not m_en:
+            continue
+        if (ar and not quote_in_text(m_ar, ar, 0.6)) or (en and not quote_in_text(m_en, en, 0.6)):
+            continue
+        aspect = str(it.get("aspect", "other"))
+        if is_omission(aspect, m_ar, m_en, article):
+            continue
+        correct = str(it.get("correct", "neither"))
+        if correct not in ("ar", "en") and aspect != "and_or":
+            continue  # "neither matches": both left something out, they do not conflict
+        out.append(
+            Mismatch(
+                aspect,
+                m_ar,
+                m_en,
+                " ".join(str(it.get("article", "")).split()) or NOT_FOUND,
+                correct if correct in ("ar", "en") else "neither",
+                str(it.get("why", "")).strip(),
+            )
+        )
+    return out
+
+
+def crosslang(
+    llm: LLM, template: str, ar: Written, en: Written, title: str, article_text: str
+) -> list[Mismatch]:
+    prompt = render(
+        template,
+        ar_headline=ar.headline,
+        ar_body=ar.body,
+        en_headline=en.headline,
+        en_body=en.body,
+        title=title,
+        text=article_text[:FACTCHECK_CHARS],
+    )
+    a, e = f"{ar.headline}\n{ar.body}", f"{en.headline}\n{en.body}"
+    facts = f"{title}\n{article_text}"
+    return ask_json(llm, prompt, CROSSLANG_SCHEMA, lambda d: parse_crosslang(d, a, e, facts))
+
+
 def same_event(llm: LLM, template: str, a: StoryDraft, b: StoryDraft) -> bool:
     prompt = render(
         template,
@@ -734,6 +938,63 @@ def check_same_event(
         rep.add("warn", "same-event", "model check skipped")
 
 
+def check_currency(stories: Sequence[StoryDraft], rep: CheckReport) -> None:
+    rep.ran.append("currency")
+    for s in stories:
+        for lang in ("ar", "en"):
+            w = s.written(lang)
+            found = bare_currencies(f"{w.headline}\n{w.body}", lang, s.country)
+            if found:
+                where = s.country or "unknown country"
+                rep.add(
+                    "fail",
+                    "currency",
+                    f"amount in {', '.join(found)} without its country (story in {where})",
+                    s.position,
+                    lang,
+                )
+
+
+def check_crosslang(
+    stories: Sequence[StoryDraft],
+    results: Mapping[int, list[Mismatch] | None] | None,
+    rep: CheckReport,
+) -> None:
+    """`results` maps a story position to the Arabic-English mismatches, or None if the
+    comparison failed. Every mismatch is a failure."""
+    rep.ran.append("cross-language")
+    if results is None:
+        rep.add("warn", "cross-language", "skipped (no model)")
+        return
+    for s in stories:
+        found = results.get(s.position)
+        if found is None:
+            rep.add("warn", "cross-language", "could not run (no valid model reply)", s.position)
+            continue
+        for m in found:
+            rep.add("fail", "cross-language", m.line(), s.position)
+
+
+def check_meme(
+    stories: Sequence[StoryDraft], extras: Mapping[str, Mapping[str, str]] | None, rep: CheckReport
+) -> None:
+    """Warn when a meme caption just repeats a headline."""
+    for lang in ("ar", "en"):
+        texts = (extras or {}).get(lang) or {}
+        meme = " ".join(t for k, t in texts.items() if k.startswith("meme"))
+        if count_words(meme) < 3:
+            continue
+        for s in stories:
+            if quote_in_text(meme, s.written(lang).headline, 0.6):
+                rep.add(
+                    "warn",
+                    "meme",
+                    f"the meme repeats the headline of story {s.position}",
+                    None,
+                    lang,
+                )
+
+
 def check_factcheck(
     stories: Sequence[StoryDraft],
     results: Mapping[tuple[int, str], list[Claim] | None] | None,
@@ -793,9 +1054,10 @@ def run_checks(
     same: Callable[[StoryDraft, StoryDraft], bool] | None = None,
     factchecks: Mapping[tuple[int, str], list[Claim] | None] | None = None,
     extras: Mapping[str, Mapping[str, str]] | None = None,
+    crosslangs: Mapping[int, list[Mismatch] | None] | None = None,
 ) -> CheckReport:
-    """Every check. Model checks run only when `same` and `factchecks` are given. `extras`:
-    the issue's other texts by language (intro, meme) for the language check."""
+    """Every check. Model checks run only when `same`, `factchecks` and `crosslangs` are
+    given. `extras`: the issue's other texts by language (intro, meme)."""
     rep = CheckReport()
     check_complete(stories, rep)
     check_sources(stories, rep)
@@ -803,16 +1065,19 @@ def run_checks(
     check_links(stories, status_of, rep)
     check_lengths(stories, rep)
     check_numbers(stories, rep)
+    check_currency(stories, rep)
     check_language(stories, rep, extras)
+    check_meme(stories, extras, rep)
     check_same_event(stories, same, rep)
     check_factcheck(stories, factchecks, rep)
+    check_crosslang(stories, crosslangs, rep)
     return rep
 
 
 HEADLINE_PROBLEM = "The headline has"  # start of the headline problem in local_problems()
 
 
-def local_problems(w: Written, lang: str, facts: str) -> list[str]:
+def local_problems(w: Written, lang: str, facts: str, country: str | None = None) -> list[str]:
     """Problems the writer can fix by rewriting (no network, no model), as plain sentences
     for a retry prompt. Empty when the text passes. `facts` is the article title and text."""
     problems = []
@@ -828,6 +1093,10 @@ def local_problems(w: Written, lang: str, facts: str) -> list[str]:
             f"These numbers are not in the article: {', '.join(missing)}. "
             "Use only numbers that appear in the article, or leave them out."
         )
+    if country is not None:
+        found = bare_currencies(f"{w.headline}\n{w.body}", lang, country)
+        if found:
+            problems.append(currency_problem(found, lang))
     if lang == "ar":
         for s in english_sentences(f"{w.headline} {w.body}"):
             problems.append(f"Remove this English text and say it in Arabic: {s}")
