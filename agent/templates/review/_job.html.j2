@@ -1,0 +1,6 @@
+<div id="job" class="job" hx-get="/issues/{{ slug }}/job" hx-trigger="every 2s" hx-swap="outerHTML">
+  <span class="spinner"></span>
+  {% if job.kind == "regenerate" %}Regenerating story {{ job.story }} with the model (a few minutes)…
+  {% else %}Finding photos for story {{ job.story }} (about a minute)…{% endif %}
+  The page reloads when it is done.
+</div>

@@ -33,7 +33,7 @@ import json
 import logging
 import re
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus, urljoin, urlparse
@@ -684,8 +684,10 @@ def run(
     llm: LLM | None = None,
     client: httpx.Client | None = None,
     only: int | None = None,
+    subject: str = "",
 ) -> dict[str, Any]:
-    """Find photos for every story (or only story `only`) and save photos.json."""
+    """Find photos for every story (or only story `only`) and save photos.json. `subject`
+    (with `only`, from the review app) replaces the search phrase the model chose."""
     llm = llm or Ollama(load_settings())
     client = client or httpx.Client(headers={"User-Agent": USER_AGENT})
     sites = load_press_sites(sector.pack_dir)
@@ -699,6 +701,8 @@ def run(
         for old in [*folder.glob(f"{n}_*.jpg"), *folder.glob(f"{n}_logo.png")]:
             old.unlink()
         subj = ask_subject(llm, sector, story, brands)
+        if subject.strip() and only is not None:
+            subj = replace(subj, subject=" ".join(subject.split()))
         site = find_press_site(sites, subj.brand) if subj.brand else None
         years = story_years(story) if subj.company else ()
         subj = Subject(subj.subject, site.brand if site else "", subj.company, subj.country, years)

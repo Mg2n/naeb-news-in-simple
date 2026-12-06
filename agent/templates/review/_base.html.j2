@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Review{% endblock %} · {{ sector.newsletter_name_en }}</title>
+<link rel="stylesheet" href="/static/review.css">
+<script src="/static/htmx.min.js"></script>
+</head>
+<body hx-boost="true" hx-indicator="#busy" data-at="{% block at %}{% endblock %}">
+<div id="busy" class="busy">Working… saving runs the checks again (the model checks for an edited story can take a minute).</div>
+<header class="top">
+  <a class="brand" href="/">{{ sector.newsletter_name_en }} <span class="ar" dir="rtl" lang="ar">{{ sector.newsletter_name_ar }}</span></a>
+  <span class="muted">Review · sector {{ sector.id }} · local only, nothing is sent from here</span>
+</header>
+<main>
+{% block main %}{% endblock %}
+</main>
+<script>
+  // After a save the page comes back with ?at=<section>: scroll it into view.
+  function goTo() {
+    var at = document.body.dataset.at;
+    var el = at && document.getElementById(at);
+    if (el) el.scrollIntoView({block: "start"});
+  }
+  document.addEventListener("DOMContentLoaded", goTo);
+  document.addEventListener("htmx:afterSettle", goTo);
+</script>
+</body>
+</html>

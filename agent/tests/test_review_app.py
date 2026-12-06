@@ -1,0 +1,450 @@
+"""The review app (FastAPI TestClient, the model mocked): edits, checks, reviewed-OK, meme and
+photo pickers, export, sent, regenerate, find photos, and the schedule scripts."""
+
+import io
+import json
+import sys
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from newsinsimple import kit, photos, review, review_app
+from newsinsimple.cards import card_path, existing_card
+from newsinsimple.checks import LinkStatus
+from newsinsimple.db import connect
+from newsinsimple.rank import Timer
+from newsinsimple.sector import Sector
+from newsinsimple.write import write_issue
+from tests.test_write import RoutingLLM, seed
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import install_schedule  # noqa: E402
+import run_draft  # noqa: E402
+
+WEEK = "2026-11-29"
+LONG = "This headline is now far too long for the rule of eight words"  # a warning only
+
+
+def body(draft: Path, n: int) -> str:
+    return review.load_content(draft)["en"]["stories"][n - 1]["body"]
+
+
+def wrong_number(draft: Path, n: int, old: str, new: str) -> str:
+    """Story n's English body with a number the article does not have (a check failure)."""
+    text = body(draft, n)
+    assert old in text
+    return text.replace(old, new)
+
+
+class LLM(RoutingLLM):
+    """RoutingLLM plus the photo prompts; counts the model calls."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def generate_json(self, prompt: str, schema: dict[str, Any]) -> str:
+        self.calls += 1
+        if '"company"' in json.dumps(schema):
+            return json.dumps({"subject": "Doha traffic", "brand": "", "company": "",
+                               "country": "Qatar"})  # fmt: skip
+        if "answer" in schema.get("properties", {}):
+            return '{"answer": "yes"}'
+        return super().generate_json(prompt, schema)
+
+
+def jpeg(w: int = 1600, h: int = 900, color: tuple[int, int, int] = (90, 120, 150)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (w, h), color).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+@pytest.fixture
+def draft(cars: Sector, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A real draft written by write_issue with a mocked model, plus 2 photos and a logo."""
+    monkeypatch.setenv("TIMEZONE", "Asia/Riyadh")
+    with connect(cars.db_path) as conn:
+        seed(conn, WEEK)
+    ok = lambda url: LinkStatus(200, url)  # noqa: E731
+    assert write_issue(cars, WEEK, Timer(), llm=RoutingLLM(), status_of=ok) == 0
+    out = cars.output_dir / WEEK
+    content = review.load_content(out)
+    folder = photos.photos_path(out).parent
+    folder.mkdir(parents=True)
+    (folder / "1_1.jpg").write_bytes(jpeg())
+    (folder / "1_2.jpg").write_bytes(jpeg(color=(200, 80, 40)))
+    logo = Image.new("RGBA", (1000, 200), (0, 0, 0, 0))
+    logo.paste((20, 60, 140, 255), (100, 50, 900, 150))
+    logo.save(folder / "1_logo.png")
+
+    def cand(file: str, kind: str = "photo", older: bool = False) -> dict[str, Any]:
+        word = "Logo" if kind == "logo" else "Photo"
+        return {"file": file, "origin": "commons", "source_url": f"https://commons.example/{file}",
+                "image_url": "", "author": "Jane Doe", "licence": "CC BY-SA 4.0",
+                "licence_url": "", "credit_ar": "صورة: Jane Doe", "width": 1600, "height": 900,
+                "credit_en": f"{word}: Jane Doe, CC BY-SA 4.0, via Wikimedia Commons",
+                "kind": kind, "title": file, "older_generation": older}  # fmt: skip
+
+    url = content["en"]["stories"][0]["source_url"]
+    photos.save_photos(out, {"stories": {"1": {
+        "subject": "Fuel station", "brand": "", "company": "Aramco", "country": "SA",
+        "model_years": [], "story_url": url, "chosen": 0,
+        "candidates": [cand("1_1.jpg"), cand("1_2.jpg", older=True), cand("1_logo.png", "logo")],
+    }}})  # fmt: skip
+    review.rebuild_images(cars, out, content)
+    return out
+
+
+@pytest.fixture
+def app(cars: Sector, draft: Path) -> tuple[TestClient, LLM, list[Path]]:
+    llm, opened = LLM(), []
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: _fake_web(r)))
+    api = review_app.create_app(
+        cars,
+        llm=lambda: llm,
+        status_of=lambda url: LinkStatus(200, url),
+        sync_jobs=True,
+        photo_client=client,
+        finder=opened.append,
+    )
+    return TestClient(api), llm, opened
+
+
+def _fake_web(request: httpx.Request) -> httpx.Response:
+    if str(request.url).startswith(photos.COMMONS_API):
+        page = {"title": "File:Doha_traffic_jam.jpg", "index": 1, "imageinfo": [{
+            "width": 4000, "height": 2600, "mime": "image/jpeg",
+            "thumburl": "https://upload.example/d.jpg",
+            "descriptionurl": "https://commons.wikimedia.org/wiki/File:Doha_traffic_jam.jpg",
+            "extmetadata": {"License": {"value": "cc0"}, "LicenseShortName": {"value": "CC0"},
+                            "Artist": {"value": "Ann"}}}]}  # fmt: skip
+        return httpx.Response(200, json={"query": {"pages": [page]}})
+    return httpx.Response(200, content=jpeg())
+
+
+def post(client: TestClient, url: str, data: dict[str, str]) -> httpx.Response:
+    r = client.post(url, data=data, follow_redirects=False)
+    assert r.status_code == 303, r.text
+    return r
+
+
+def content(draft: Path) -> dict[str, Any]:
+    return review.load_content(draft)
+
+
+def failure_keys(draft: Path) -> list[str]:
+    return [f["key"] for f in review.failures(content(draft))]
+
+
+# ---------- pages ----------
+
+
+def test_list_and_issue_pages(app: tuple, draft: Path) -> None:
+    client, _, _ = app
+    home = client.get("/")
+    assert home.status_code == 200 and f"/issues/{WEEK}" in home.text and "Draft" in home.text
+    page = client.get(f"/issues/{WEEK}")
+    assert page.status_code == 200
+    for text in (
+        "Export copy kit",
+        "Regenerate story 2",
+        "Logo card",
+        "Older generation",
+        "No photo",
+        "Find photos again",
+        "Pick this",
+        'dir="rtl"',
+        "htmx.min.js",
+    ):
+        assert text in page.text, text
+    assert "Send" not in page.text.replace("Sent from Brevo", "").replace("Send date", "")
+    assert client.get("/issues/2026-01-04").status_code == 404
+
+
+def test_email_previews_use_the_kit_layout(app: tuple) -> None:
+    client, _, _ = app
+    html = client.get(f"/issues/{WEEK}/email/ar").text
+    assert f'<base href="/issues/{WEEK}/kitview/">' in html and 'dir="rtl"' in html
+    assert 'src="ar/card_1.jpg"' in html and 'src="ar/mishwar.png"' in html
+    assert "{{ unsubscribe }}" in html  # Brevo's tag, as in the kit
+    for name in ("card_1.jpg", "card_2.png", "meme.png", "logo.png", "mishwar.png"):
+        r = client.get(f"/issues/{WEEK}/kitview/ar/{name}")
+        assert r.status_code == 200 and r.headers["content-type"].startswith("image/"), name
+    assert client.get(f"/issues/{WEEK}/kitview/ar/../../content.json").status_code == 404
+    assert client.get(f"/issues/{WEEK}/photo/..%2Fcontent.json").status_code == 404
+
+
+def test_the_app_listens_on_localhost_only() -> None:
+    assert review_app.HOST == "127.0.0.1"
+
+
+# ---------- edits and checks ----------
+
+
+def test_edit_reruns_checks_and_rebuilds_cards(app: tuple, draft: Path) -> None:
+    client, llm, _ = app
+    assert content(draft)["checks"]["failures"] == []
+    good = body(draft, 2)
+    before = card_path(draft, 2, "en").stat().st_mtime_ns
+    llm.calls = 0
+    post(client, f"/issues/{WEEK}/texts",
+         {"s2_en_headline": LONG, "s2_en_body": wrong_number(draft, 2, "12", "99")})  # fmt: skip
+    c = content(draft)
+    assert c["en"]["stories"][1]["headline"] == LONG
+    fails = c["checks"]["failures"]
+    assert [(f["check"], f["story"], f["lang"]) for f in fails] == [("numbers", 2, "en")]
+    warns = [(w["check"], w["story"]) for w in c["checks"]["warnings"]]
+    assert ("length", 2) in warns  # a long headline is a warning
+    assert llm.calls == 3  # factcheck AR + EN and the comparison, for story 2 only
+    assert card_path(draft, 2, "en").stat().st_mtime_ns > before
+    report = (draft / "report.md").read_text("utf-8")
+    assert "## Checks: FAILED (1 failures)" in report
+    assert f"edited story 2 headline (en): 'Headline here' -> {LONG!r}" in report
+    with connect(_db(draft)) as conn:
+        row = conn.execute("SELECT headline_en FROM stories WHERE position = 2").fetchone()
+        assert row[0] == LONG
+
+    # Fixing the text clears the failure.
+    post(client, f"/issues/{WEEK}/texts", {"s2_en_body": good})
+    assert content(draft)["checks"]["failures"] == []
+
+
+def _db(draft: Path) -> Path:
+    return draft.parents[1] / "pipeline.db"
+
+
+def test_numbers_are_formatted_and_empty_text_is_refused(app: tuple, draft: Path) -> None:
+    client, _, _ = app
+    post(client, f"/issues/{WEEK}/texts", {"intro_en": "  Fines up to 50000 riyals  this week "})
+    assert content(draft)["en"]["intro"] == "Fines up to 50,000 riyals this week"
+    r = post(client, f"/issues/{WEEK}/texts", {"s1_ar_headline": "  "})
+    assert "error=" in r.headers["location"] and "cannot%20be%20empty" in r.headers["location"]
+
+
+def test_reviewed_ok_is_saved_logged_and_unblocks_export(app: tuple, draft: Path) -> None:
+    client, _, _ = app
+    post(client, f"/issues/{WEEK}/texts", {"s2_en_body": wrong_number(draft, 2, "12", "99")})
+    r = post(client, f"/issues/{WEEK}/export", {})
+    assert "1%20failure%20is%20still%20open" in r.headers["location"]
+    assert not kit.kit_dir(_sector(draft), WEEK).exists()
+    page = client.get(f"/issues/{WEEK}").text
+    assert "Blocked: 1 open failure" in page
+
+    [key] = failure_keys(draft)
+    r = post(client, f"/issues/{WEEK}/reviewed", {"key": key, "note": ""})
+    assert "error=" in r.headers["location"]  # a note is required
+    post(client, f"/issues/{WEEK}/reviewed", {"key": key, "note": "Long on purpose"})
+    c = content(draft)
+    assert c["reviewed"][0]["note"] == "Long on purpose" and review.open_failures(c) == []
+    assert "reviewed, OK: [numbers] story 2" in (draft / "report.md").read_text("utf-8")
+
+    r = post(client, f"/issues/{WEEK}/export", {})
+    assert "msg=Copy%20kit%20exported" in r.headers["location"]
+    folder = kit.kit_dir(_sector(draft), WEEK)
+    assert (folder / "email_ar.html").exists() and (folder / "en.zip").exists()
+    assert content(draft)["status"] == review.EXPORTED
+    page = client.get(f"/issues/{WEEK}").text
+    for link in (
+        "kit/email_ar.html",
+        "kit/email_en.html",
+        "kit/ar/kit.md",
+        "kit/en/kit.md",
+        "kit/ar.zip",
+        "kit/en.zip",
+        "Show in Finder",
+        "Mark as sent in Brevo",
+    ):
+        assert link in page, link
+    md = client.get(f"/issues/{WEEK}/kit/en/kit.md")
+    assert md.status_code == 200 and md.headers["content-type"].startswith("text/plain")
+
+
+def _sector(draft: Path) -> Sector:
+    from newsinsimple.sector import SECTORS_DIR, load_sector
+
+    return load_sector("cars", SECTORS_DIR, draft.parents[2])
+
+
+def test_a_changed_failure_is_open_again(app: tuple, draft: Path) -> None:
+    client, _, _ = app
+    post(client, f"/issues/{WEEK}/texts", {"s2_en_body": wrong_number(draft, 2, "12", "99")})
+    [key] = failure_keys(draft)
+    post(client, f"/issues/{WEEK}/reviewed", {"key": key, "note": "ok"})
+    post(client, f"/issues/{WEEK}/texts", {"s2_en_body": wrong_number(draft, 2, "99", "98")})
+    assert len(review.open_failures(content(draft))) == 1
+
+
+# ---------- meme ----------
+
+
+def test_meme_pick_and_own_captions(app: tuple, draft: Path) -> None:
+    client, _, _ = app
+    meme = draft / "meme_en.png"
+    before = meme.read_bytes()
+    post(client, f"/issues/{WEEK}/meme", {"option": "2"})
+    c = content(draft)
+    assert [o["picked"] for o in c["meme_options"]] == [False, False, True]
+    assert c["en"]["meme"]["template"] == c["ar"]["meme"]["template"] == "showroom"
+    assert meme.read_bytes() != before
+    post(
+        client,
+        f"/issues/{WEEK}/meme",
+        {
+            "option": "",
+            "template": "parking",
+            "top_ar": "أعلى",
+            "bottom_ar": "أسفل",
+            "top_en": "Top line",
+            "bottom_en": "Bottom",
+        },
+    )
+    c = content(draft)
+    assert c["en"]["meme"] == {
+        "template": "parking",
+        "top_text": "Top line",
+        "bottom_text": "Bottom",
+    }
+    assert c["meme_custom"] and not any(o["picked"] for o in c["meme_options"])
+    r = post(client, f"/issues/{WEEK}/meme", {"option": "", "template": "nope", "top_en": "x"})
+    assert "error=" in r.headers["location"]
+
+
+# ---------- photos ----------
+
+
+def test_photo_logo_and_no_photo_switch_the_card(app: tuple, draft: Path) -> None:
+    client, _, _ = app
+    client.get(f"/issues/{WEEK}")  # builds the images
+    assert existing_card(draft, 1, "en").suffix == ".jpg"  # candidate 0 is chosen
+    first = existing_card(draft, 1, "en").read_bytes()
+
+    post(client, f"/issues/{WEEK}/photos/1/pick", {"choice": "1"})
+    assert photos.load_photos(draft)["stories"]["1"]["chosen"] == 1
+    assert existing_card(draft, 1, "ar").suffix == ".jpg"
+    assert existing_card(draft, 1, "en").read_bytes() != first
+
+    post(client, f"/issues/{WEEK}/photos/1/pick", {"choice": "2"})  # the logo
+    for lang in ("ar", "en"):
+        assert existing_card(draft, 1, lang) == card_path(draft, 1, lang)  # .png
+        assert not card_path(draft, 1, lang, photo=True).exists()
+
+    post(client, f"/issues/{WEEK}/photos/1/pick", {"choice": "none"})
+    assert photos.load_photos(draft)["stories"]["1"]["chosen"] is None
+    assert existing_card(draft, 1, "en").suffix == ".png"
+    log = (draft / "report.md").read_text("utf-8")
+    assert "story 1: chose logo 1_logo.png" in log and "story 1: chose no photo" in log
+    r = post(client, f"/issues/{WEEK}/photos/1/pick", {"choice": "7"})
+    assert "error=" in r.headers["location"]
+
+
+def test_stale_photos_are_flagged(app: tuple, draft: Path) -> None:
+    client, _, _ = app
+    data = photos.load_photos(draft)
+    data["stories"]["1"]["story_url"] = "https://old.example/x"
+    photos.save_photos(draft, data)
+    assert "The story's link changed" in client.get(f"/issues/{WEEK}").text
+
+
+def test_find_photos_again_with_a_subject(app: tuple, draft: Path) -> None:
+    client, _, _ = app
+    post(client, f"/issues/{WEEK}/photos/2/find", {"subject": "Doha traffic"})
+    entry = photos.load_photos(draft)["stories"]["2"]
+    assert entry["subject"] == "Doha traffic" and entry["chosen"] == 0
+    assert entry["candidates"][0]["credit_en"] == "Photo: Ann, public domain, via Wikimedia Commons"
+    assert existing_card(draft, 2, "en").suffix == ".jpg"
+    r = client.get(f"/issues/{WEEK}/job")
+    assert "msg=Photos%20found%20for%20story%202" in r.headers["HX-Redirect"]
+
+
+# ---------- regenerate ----------
+
+
+def test_regenerate_keeps_review_state(app: tuple, draft: Path) -> None:
+    client, _, _ = app
+    bad = wrong_number(draft, 3, "75", "76")
+    post(client, f"/issues/{WEEK}/texts", {"s1_en_headline": "Edited one", "s3_en_body": bad})
+    [key] = failure_keys(draft)
+    post(client, f"/issues/{WEEK}/reviewed", {"key": key, "note": "fine"})
+    post(client, f"/issues/{WEEK}/stories/3/regenerate", {})
+    c = content(draft)
+    heads = [s["headline"] for s in c["en"]["stories"]]
+    assert heads == ["Edited one", "Headline here", "Headline here"]
+    assert c["reviewed"][0]["note"] == "fine"
+    log = (draft / "report.md").read_text("utf-8")
+    assert "regenerated story 3" in log and "reviewed, OK" in log
+
+
+# ---------- export, sent ----------
+
+
+def test_sent_locks_the_issue(app: tuple, draft: Path) -> None:
+    client, _, opened = app
+    r = post(client, f"/issues/{WEEK}/sent", {"day": "2026-11-29"})
+    assert "Export%20the%20copy%20kit%20first" in r.headers["location"]
+    post(client, f"/issues/{WEEK}/export", {})
+    post(client, f"/issues/{WEEK}/finder", {})
+    assert opened == [kit.kit_dir(_sector(draft), WEEK)]
+    post(client, f"/issues/{WEEK}/sent", {"day": "2026-11-29"})
+    c = content(draft)
+    assert c["status"] == review.SENT and c["sent_at"] == "2026-11-29"
+    with connect(_db(draft)) as conn:
+        row = conn.execute("SELECT status, sent_at FROM issues").fetchone()
+        assert (row["status"], row["sent_at"]) == ("sent", "2026-11-29")
+    r = post(client, f"/issues/{WEEK}/texts", {"intro_en": "Changed"})
+    assert "can%20no%20longer%20be%20changed" in r.headers["location"]
+    assert "Sent in Brevo on 2026-11-29" in client.get(f"/issues/{WEEK}").text
+
+
+def test_an_edit_after_export_needs_a_new_export(app: tuple, draft: Path) -> None:
+    client, _, _ = app
+    post(client, f"/issues/{WEEK}/export", {})
+    post(client, f"/issues/{WEEK}/texts", {"intro_en": "A new intro"})
+    c = content(draft)
+    assert c["status"] == review.DRAFT and c["kit_outdated"]
+    assert "export the copy kit again" in client.get(f"/issues/{WEEK}").text.lower()
+
+
+# ---------- schedule ----------
+
+
+def test_thursday_21_riyadh_in_local_time() -> None:
+    now = datetime(2026, 12, 6, 12, 0, tzinfo=ZoneInfo("Asia/Riyadh"))  # a Sunday
+    assert install_schedule.local_slot("Asia/Riyadh", ZoneInfo("Asia/Riyadh"), now) == (3, 21, 0)
+    assert install_schedule.local_slot("Asia/Riyadh", ZoneInfo("UTC"), now) == (3, 18, 0)
+    ny = install_schedule.local_slot("Asia/Riyadh", ZoneInfo("America/New_York"), now)
+    assert ny == (3, 13, 0)
+    assert install_schedule.local_slot("Asia/Riyadh", ZoneInfo("Pacific/Auckland"), now) == (
+        4,
+        7,
+        0,
+    )
+
+
+def test_launchd_and_task_scheduler_jobs() -> None:
+    import plistlib
+
+    data = plistlib.loads(install_schedule.plist("cars", (3, 21, 0)))
+    assert data["StartCalendarInterval"] == {"Weekday": 4, "Hour": 21, "Minute": 0}
+    assert data["Label"] == "com.naebai.newsinsimple.draft.cars"
+    assert data["ProgramArguments"][-3:] == [str(install_schedule.RUNNER), "--sector", "cars"]
+    cmd = install_schedule.schtasks(None, (3, 18, 30))
+    assert cmd[cmd.index("/D") + 1] == "THU" and cmd[cmd.index("/ST") + 1] == "18:30"
+
+
+def test_run_draft_notification() -> None:
+    log = Path("data/logs/x.log")
+    out = "...\nDraft ready: 2 failures to review\n"
+    assert run_draft.outcome(0, out, log) == "Draft ready: 2 failures to review. Open: make review"
+    assert run_draft.outcome(0, "Draft ready: 1 failure to review", log).startswith(
+        "Draft ready: 1 failure to review"
+    )
+    assert run_draft.outcome(3, "boom", log) == f"make draft failed (exit 3). Log: {log}"
+    calls: list[list[str]] = []
+    run_draft.notify('Say "hi"', run=lambda cmd, **_: calls.append(cmd))
+    if sys.platform == "darwin":
+        assert calls[0][0] == "osascript" and '\\"hi\\"' in calls[0][2]

@@ -102,7 +102,7 @@ def kit_markdown(env: Environment, ctx: dict[str, Any], has_solution: bool) -> s
     )
 
 
-def _kit_context(
+def kit_context(
     content: dict[str, Any],
     lang: str,
     brand: Brand,
@@ -164,7 +164,7 @@ def build_kit(sector: Sector, out_dir: Path, content: dict[str, Any]) -> Path:
             )
             shutil.move(last, folder / "last_week_solution.png")
 
-        ctx = _kit_context(content, lang, brand, sector, out_dir, prev[1] if prev else None)
+        ctx = kit_context(content, lang, brand, sector, out_dir, prev[1] if prev else None)
         email = render_email(env, ctx)
         problems += email_problems(email, lang, BREVO_UNSUBSCRIBE)
         (kit / f"email_{lang}.html").write_text(email, encoding="utf-8")

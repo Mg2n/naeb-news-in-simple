@@ -1,0 +1,24 @@
+{% extends "_base.html.j2" %}
+{% block title %}Issues{% endblock %}
+{% block main %}
+<h1>Issues</h1>
+{% if not issues %}
+<p class="muted">No drafts yet. Run <code>make draft</code>.</p>
+{% else %}
+<table class="list">
+  <thead><tr><th>Issue</th><th>Send date</th><th>Status</th><th>Open failures</th><th>Lead story</th></tr></thead>
+  <tbody>
+  {% for i in issues %}
+  <tr>
+    <td><a href="/issues/{{ i.slug }}">#{{ i.number }}</a></td>
+    <td><a href="/issues/{{ i.slug }}">{{ i.slug }}</a></td>
+    <td><span class="badge s-{{ i.status }}">{{ status_label[i.status] }}</span>
+      {% if i.sent_at %}<span class="muted">{{ i.sent_at }}</span>{% endif %}</td>
+    <td>{% if i.open %}<span class="bad">{{ i.open }}</span>{% else %}<span class="good">0</span>{% endif %}</td>
+    <td>{{ i.headline }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

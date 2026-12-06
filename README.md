@@ -24,7 +24,7 @@ make test
 
 | Path | What it is |
 |---|---|
-| `agent/` | Python agent: fetch, rank, write, check, cards, email, review app, publish, send |
+| `agent/` | Python agent: fetch, rank, write, check, photos, cards, email, copy kit, review app |
 | `agent/prompts/` | Shared AI prompt templates, as text files (sector words come from placeholders) |
 | `agent/sectors/<id>/` | One sector pack: `sector.yaml`, `sources.yaml` (feeds), prompt notes, brand, memes. `cars` is the default; `make new-sector ID=<id>` adds one |
 | `site/` | **Parked**: Astro website + subscriber API (Cloudflare Workers, D1). Kept and tested, not deployed |
@@ -49,7 +49,7 @@ The kit lands in `data/<sector>/kits/<slug>/`:
 | `ar.zip`, `en.zip` | Each language folder, zipped |
 | `next_week/` | This week's Mishwar solved, for reference (next week's kit includes it) |
 
-The review app (`make review`, with an "Export copy kit" button) comes in Phase 5.
+Review each draft in the browser with `make review` (http://127.0.0.1:8000): fix texts, pick the meme and the photos, mark failures "reviewed, OK", then **Export copy kit** and, once you have sent it from Brevo, **Mark as sent in Brevo**. `make schedule` runs `make draft` every Thursday at 21:00 Riyadh time with a desktop notification (`make schedule DRY=1` shows the job first; `make unschedule` removes it).
 
 ## The website (parked)
 

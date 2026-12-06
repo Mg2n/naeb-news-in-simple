@@ -14,7 +14,7 @@ SECTOR ?=
 SECTOR_ARG := $(if $(SECTOR),--sector $(SECTOR))
 
 .PHONY: help setup doctor test lint fetch rank sources draft write photos photos-check build preview kit review \
-	backup new-sector sector-check site-dev site-deploy
+	schedule unschedule backup new-sector sector-check site-dev site-deploy
 
 help: ## Show this help (add SECTOR=<id> to any pipeline command)
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-13s %s\n", $$1, $$2}'
@@ -89,8 +89,14 @@ kit: ## Build the copy kit to paste into Brevo by hand: data/<sector>/kits/<slug
 
 # Later phases: they fail loudly until built.
 
-review: ## Start the review app at http://127.0.0.1:8000
-	@echo "make review: not built yet (Phase 5)"; exit 1
+review: ## Start the review app at http://127.0.0.1:8000 (edit, pick meme and photos, export the kit)
+	$(AGENT) python -m newsinsimple.review_app $(SECTOR_ARG)
+
+schedule: ## Run make draft every Thursday 21:00 Asia/Riyadh with a notification (DRY=1 to preview)
+	$(AGENT) python scripts/install_schedule.py $(SECTOR_ARG) $(if $(DRY),--dry-run)
+
+unschedule: ## Remove the Thursday make draft job
+	$(AGENT) python scripts/install_schedule.py --uninstall $(SECTOR_ARG)
 
 backup: ## Copy the sector's pipeline.db to data/backups/
 	@$(AGENT) python -m newsinsimple.db --backup $(SECTOR_ARG)
