@@ -1,0 +1,7 @@
+Make this news headline shorter: at most {{max_words}} words, in {{language}}.
+Keep the main fact. Keep every number exactly as it is, or leave it out. Use only facts from the headline and the story below. No exclamation marks, no question.
+
+Headline ({{words}} words): {{headline}}
+Story: {{body}}
+
+Reply with JSON only: {"headline": "..."}

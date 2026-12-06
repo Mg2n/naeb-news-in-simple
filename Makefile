@@ -12,7 +12,7 @@ ID ?=
 SECTOR ?=
 SECTOR_ARG := $(if $(SECTOR),--sector $(SECTOR))
 
-.PHONY: help setup doctor test lint fetch rank sources draft build review send backup \
+.PHONY: help setup doctor test lint fetch rank sources draft write build review send backup \
 	new-sector sector-check site-dev site-deploy
 
 help: ## Show this help (add SECTOR=<id> to any pipeline command)
@@ -60,9 +60,13 @@ sector-check: ## Validate a sector pack, test its feeds, dry-run fetch: ID=<id>
 	@test -n "$(ID)$(SECTOR)" || { echo "Usage: make sector-check ID=<id>"; exit 1; }
 	@$(AGENT) python -m newsinsimple.sector_check --sector $(or $(ID),$(SECTOR))
 
+draft: ## Fetch, rank, write both editions and run the checks (WEEK=YYYY-MM-DD)
+	$(AGENT) python -m newsinsimple.write --pipeline $(WEEK_ARG) $(SECTOR_ARG)
+
+write: ## Write both editions and run the checks from this week's picks (no fetch/rank)
+	$(AGENT) python -m newsinsimple.write $(WEEK_ARG) $(SECTOR_ARG)
+
 # Later phases: they fail loudly until built.
-draft: ## Write the Arabic and English editions (WEEK=YYYY-MM-DD)
-	@echo "make draft: not built yet (Phase 2)"; exit 1
 
 build: ## Render cards and both emails for the latest draft
 	@echo "make build: not built yet (Phase 3)"; exit 1

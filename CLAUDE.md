@@ -28,10 +28,10 @@ A free weekly newsletter and website that explains the week's 3 most important c
 
 ## Layout
 - agent/newsinsimple/ (the engine, same for every sector): sector.py, topic.py, sources.py, fetch.py, rank.py, fulltext.py, ollama.py, write.py, checks.py, cards.py, build_email.py, review_app.py, publish.py, send.py, db.py, config.py, doctor.py, sector_check.py
-- agent/prompts/ (shared templates with {{placeholders}}): rank.txt, triage.txt, same_story.txt, country_check.txt, write_ar.txt, write_en.txt, intro_meme.txt, factcheck.txt, style_ar.md, style_en.md
+- agent/prompts/ (shared templates with {{placeholders}}): rank.txt, triage.txt, same_story.txt, country_check.txt, write_ar.txt, write_en.txt, headline_short.txt, intro_meme.txt, factcheck.txt, style_ar.md (shared rules), style_en.md
 - agent/sectors/<id>/ (one sector pack): sector.yaml, sources.yaml, prompts/, brand.yaml, memes/, style_ar.md, style_en.md
 - agent/sectors/_template/: blank, commented pack copied by make new-sector; agent/sectors/default.txt: default sector id
-- agent/outlets.yaml: country of news outlets (shared by all sectors)
+- agent/outlets.yaml: country of news outlets, and under domains: the display names (name_ar, name_en) of each outlet by web domain (shared by all sectors). Story source names come only from here; a missing domain fails the source check
 - agent/scripts/: test_sources.py (make sources), migrate_to_sectors.py (one-off move of pre-sector data)
 - agent/templates/: email_ar.html.j2, email_en.html.j2
 - agent/assets/: fonts
@@ -60,7 +60,8 @@ One engine runs any sector (cars now; later finance, AI and technology, and othe
 - make setup: install everything
 - make doctor: show the active sector; check Python, Node, Ollama, model and env vars
 - make test: all tests
-- make fetch / make rank / make draft: run the pipeline (add WEEK=YYYY-MM-DD, the issue's Sunday, to rerun a past week; SECTOR=<id> for another sector)
+- make fetch / make rank / make draft: run the pipeline (draft = fetch + rank + write + checks)
+- make write: write both editions and run the checks from the week's existing picks (add WEEK=YYYY-MM-DD, the issue's Sunday, to rerun a past week; SECTOR=<id> for another sector)
 - make new-sector ID=<id> / make sector-check ID=<id>: create and check a sector pack
 - make sources: check every feed of the active sector (WRITE=1 marks feeds with 0 items active: false)
 - make build: render cards and both emails for the latest draft
@@ -72,6 +73,8 @@ One engine runs any sector (cars now; later finance, AI and technology, and othe
 ## Conventions
 - Issue slug = the Sunday send date, YYYY-MM-DD. Issue numbers count up from 1.
 - Each story: headline max 8 words, body max 60 words, one source link.
+- Writer: a reply that breaks a code-checkable rule or has a factcheck-flagged claim is rewritten (2 rewrites max); a headline still over 8 words gets prompts/headline_short.txt, then is a warning. Factcheck labels each claim new_fact or editor_explanation; only an unsupported new_fact fails.
+- Output: data/<sector>/output/<slug>/content.json (both editions + check results) and report.md
 - Python: type hints, ruff formatting, small functions, pytest for every checker. Mock Ollama in tests.
 - TypeScript: strict mode. Keep pages static; API routes only under /api.
 - Prompts live in agent/prompts/ as text files, never hard-coded in Python.

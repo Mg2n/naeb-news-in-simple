@@ -40,3 +40,28 @@ def test_parse_google_news_feed_uses_publisher_and_strips_suffix() -> None:
 def test_strip_publisher_suffix_only_when_it_matches() -> None:
     assert strip_publisher_suffix("A - B - Reuters", "Reuters") == "A - B"
     assert strip_publisher_suffix("A - B", "Reuters") == "A - B"
+
+
+def test_outlet_names_by_domain(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    from newsinsimple.sources import bare_domain, load_outlet_names, outlet_for_url
+
+    f = tmp_path / "outlets.yaml"
+    f.write_text(
+        "SA: [Arab News]\ndomains:\n"
+        "  aawsat.com: {name_ar: الشرق الأوسط, name_en: Asharq Al-Awsat}\n",
+        encoding="utf-8",
+    )
+    names = load_outlet_names(f)
+    assert outlet_for_url("https://english.aawsat.com/x", names).name_en == "Asharq Al-Awsat"
+    assert outlet_for_url("https://www.aawsat.com/x", names).name_ar == "الشرق الأوسط"
+    assert outlet_for_url("https://notaawsat.com/x", names) is None
+    assert bare_domain("https://WWW.Example.com:443/a") == "example.com"
+
+
+def test_real_outlets_file_loads_and_names_the_picks() -> None:
+    from newsinsimple.sources import load_outlet_names, load_outlets, outlet_for_url
+
+    names = load_outlet_names()
+    assert len(load_outlets()) > 50  # the country section still loads without domains:
+    assert outlet_for_url("https://www.alkhaleej.ae/2026-11-30/x", names).name_en == "Al Khaleej"
+    assert outlet_for_url("https://gulfnews.com/world", names).name_ar == "جلف نيوز"

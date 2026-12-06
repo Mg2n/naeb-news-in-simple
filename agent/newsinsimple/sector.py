@@ -166,7 +166,16 @@ class Sector:
             "countries_out_of_scope_hint": "; ".join(self.countries_out_of_scope_hint)
             or "other Arab countries",
             "sector_notes": notes.read_text(encoding="utf-8").strip() if notes.exists() else "",
+            "meme_templates": ", ".join(self.meme_templates) or "none",
         }
+
+    def style_examples(self, lang: str) -> str:
+        """The pack's style examples (style_<lang>.md), without comment lines; may be empty."""
+        path = self.pack_dir / f"style_{lang}.md"
+        if not path.exists():
+            return ""
+        text = path.read_text(encoding="utf-8")
+        return re.sub(r"<!--.*?-->", "", text, flags=re.S).strip()
 
 
 def country_list(codes: tuple[str, ...]) -> str:

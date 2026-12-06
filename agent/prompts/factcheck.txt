@@ -1,0 +1,23 @@
+You are a careful fact-checker. Check a short news summary against the article it was written from. The summary may be in Arabic or English; the article may be in either language.
+
+Split the summary (headline and body) into its claims, one claim per statement, and for each claim fill in, in this order:
+
+claim: the claim, quoted briefly in the summary's language.
+kind: "new_fact" or "editor_explanation".
+  new_fact: anything that could be true or false about the world. ALWAYS new_fact: names of people, companies, products or models; websites and links; services (a free repair, a refund, a hotline); numbers, prices, percentages, dates and times; places and countries; promises or offers; who did what; what will happen; who the news applies to.
+  editor_explanation: the editor's general comment on why the news matters to {{audience}}, with no specific fact in it. If an explanation names a place, a group of people, a number, a website or a service, it is a new_fact.
+Only list claims that are really in the summary below. Do not invent claims or copy examples.
+evidence: the sentence from the article that supports or contradicts the claim, copied word for word in the article's language. Write "not found" if the article has no such sentence. For an editor_explanation write "-".
+supported: for a new_fact, true only if the evidence says the same thing (other words or the other language are fine). A detail the summary leaves out is fine; a detail the summary adds is not. False if the evidence is "not found". For an editor_explanation, true.
+why: one short line in English.
+
+Do not split hairs: a month without its year, a shorter name for the same thing, or a simpler way of saying the same fact is supported.
+
+Summary headline: {{headline}}
+Summary body: {{body}}
+
+Article title: {{title}}
+Article text:
+{{text}}
+
+Reply with JSON only: {"claims": [{"claim": "...", "kind": "new_fact", "evidence": "...", "supported": true, "why": "..."}]}

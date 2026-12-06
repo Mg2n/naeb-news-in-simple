@@ -1,0 +1,318 @@
+"""Writer: JSON parsing, rewrites on rule breaks, the issue in the database and the output files.
+Ollama is mocked: no model needed."""
+
+import json
+from collections import deque
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from newsinsimple.checks import LinkStatus, parse_factcheck
+from newsinsimple.db import connect
+from newsinsimple.ollama import InvalidReply, ask_json, load_prompt, render
+from newsinsimple.rank import Timer
+from newsinsimple.sector import Sector
+from newsinsimple.write import (
+    WRITE_SCHEMA,
+    IssueLocked,
+    Pick,
+    WritePrompts,
+    load_picks,
+    parse_intro_meme,
+    parse_written,
+    style_guide,
+    upsert_issue,
+    write_issue,
+    write_story,
+)
+
+
+class QueueLLM:
+    def __init__(self, *replies: str) -> None:
+        self.replies = deque(replies)
+        self.prompts: list[str] = []
+
+    def generate_json(self, prompt: str, schema: dict[str, Any]) -> str:
+        self.prompts.append(prompt)
+        return self.replies.popleft()
+
+
+def written(headline: str, body: str) -> str:
+    return json.dumps({"headline": headline, "body": body})
+
+
+def fc_reply(*claims: tuple[str, str, bool, str]) -> str:
+    return json.dumps(
+        {
+            "claims": [
+                {"claim": c, "kind": k, "supported": ok, "evidence": ev, "why": "w"}
+                for c, k, ok, ev in claims
+            ]
+        }
+    )
+
+
+PICK = Pick(
+    article_id=1,
+    title="Fuel prices rise 5% in Saudi Arabia",
+    text="Saudi Aramco raised fuel prices by 5% on Monday. The change starts on 1 December.",
+    text_source="full",
+    published_at="2026-11-25T08:00:00+00:00",
+    url="https://example.com/a",
+    publisher="Arab News",
+    lang="en",
+    scores={"total": 20},
+)
+
+# ---------- JSON parsing ----------
+
+
+def test_parse_written_cleans_spaces_and_ignores_a_source_name() -> None:
+    w = parse_written(
+        {"headline": "  Fuel  prices\nrise ", "body": "Up 5%.", "source_name": " AN "}
+    )
+    assert (w.headline, w.body, w.source_name) == ("Fuel prices rise", "Up 5%.", "")
+
+
+def test_parse_written_rejects_empty_and_missing() -> None:
+    with pytest.raises(InvalidReply):
+        parse_written({"headline": " ", "body": "x", "source_name": ""})
+    with pytest.raises(KeyError):
+        parse_written({"headline": "x"})
+
+
+def test_ask_json_strips_fences_and_think_and_retries() -> None:
+    llm = QueueLLM(
+        "not json at all",
+        '<think>hmm</think>```json\n{"headline": "عنوان", "body": "نص"}\n```',
+    )
+    w = ask_json(llm, "p", WRITE_SCHEMA, parse_written)
+    assert w.headline == "عنوان" and len(llm.prompts) == 2
+
+
+def test_ask_json_gives_up_after_retries() -> None:
+    llm = QueueLLM("[]", "{}", '{"headline": ""}')
+    with pytest.raises(InvalidReply):
+        ask_json(llm, "p", WRITE_SCHEMA, parse_written)
+
+
+def test_parse_factcheck_kinds_and_evidence() -> None:
+    article = "Owners can check their VIN on Recalls.sa. The repair is free."
+    claims = parse_factcheck(
+        json.loads(
+            fc_reply(
+                ("Check your VIN on Recalls.sa", "new_fact", True, "check their VIN on Recalls.sa"),
+                ("Drivers in the Gulf face fines", "new_fact", False, "not found"),
+                ("This can save money", "editor_explanation", True, "-"),
+                ("Visit Recalls.sa for help", "editor_explanation", True, "-"),
+                ("Repairs take 2 days", "new_fact", True, "not found"),
+                ("Free repairs", "new_fact", True, "The repairs cost nothing at all ever"),
+            )
+        ),
+        article,
+    )
+    assert [c.flagged for c in claims] == [False, True, False, True, True, False]
+    assert claims[3].kind == "new_fact"  # a website is always a fact
+    assert claims[4].evidence == "not found" and not claims[4].supported
+    assert claims[0].evidence_in_article and not claims[5].evidence_in_article
+
+
+def test_parse_factcheck_rejects_a_non_list() -> None:
+    assert parse_factcheck({"claims": []}) == []
+    with pytest.raises(InvalidReply):
+        parse_factcheck({"claims": "none"})
+
+
+def test_parse_intro_meme_checks_template() -> None:
+    data = {
+        "intro_ar": "أهلًا",
+        "intro_en": "Hello",
+        "template": "parking",
+        "meme_ar": {"top_text": "فوق", "bottom_text": "تحت"},
+        "meme_en": {"top_text": "Top", "bottom_text": "Bottom"},
+    }
+    im = parse_intro_meme(data, ("traffic", "parking"))
+    assert im.template == "parking" and im.meme_en == {"top_text": "Top", "bottom_text": "Bottom"}
+    with pytest.raises(InvalidReply):
+        parse_intro_meme({**data, "template": "beach"}, ("traffic", "parking"))
+
+
+# ---------- writing ----------
+
+
+def en_template(cars: Sector) -> str:
+    return render(load_prompt("write_en.txt", cars), partial=True, style="S")
+
+
+def test_write_story_rewrites_until_the_rules_pass(cars: Sector) -> None:
+    llm = QueueLLM(
+        written("Fuel prices rise", "Prices rose by 7% on Monday."),  # 7 is not in the article
+        written("Fuel prices rise", "Aramco raised fuel prices by 5% on Monday. " * 2),
+    )
+    res = write_story(llm, en_template(cars), PICK, "en")
+    assert res.attempts == 2 and res.problems_left == []
+    assert "These numbers are not in the article: 7" in llm.prompts[1]
+    assert "Previous body: Prices rose by 7% on Monday." in llm.prompts[1]
+
+
+def test_write_story_keeps_last_answer_when_rules_still_fail(cars: Sector) -> None:
+    bad = written("Fuel prices rise", "Prices rose by 7%.")
+    res = write_story(QueueLLM(bad, bad, bad), en_template(cars), PICK, "en")
+    assert res.attempts == 3 and res.problems_left and res.written.body == "Prices rose by 7%."
+
+
+def test_write_story_rewrites_a_flagged_claim(cars: Sector) -> None:
+    prompts = WritePrompts(en_template(cars), factcheck=load_prompt("factcheck.txt", cars))
+    llm = QueueLLM(
+        written("Fuel prices rise", "Aramco raised prices by 5%. Gulf drivers pay more too."),
+        fc_reply(("Gulf drivers pay more", "new_fact", False, "not found")),
+        written("Fuel prices rise", "Aramco raised prices by 5% on Monday."),
+        fc_reply(("Aramco raised prices by 5%", "new_fact", True, "raised fuel prices by 5%")),
+    )
+    res = write_story(llm, prompts, PICK, "en")
+    assert res.attempts == 2 and res.problems_left == []
+    assert "The article does not support this: 'Gulf drivers pay more'" in llm.prompts[2]
+    assert res.claims is not None and not any(c.flagged for c in res.claims)
+
+
+def test_long_headline_gets_the_short_prompt(cars: Sector) -> None:
+    long_h = "Saudi Aramco raises fuel prices by five percent this week"
+    prompts = WritePrompts(
+        en_template(cars),
+        factcheck=load_prompt("factcheck.txt", cars),
+        headline=load_prompt("headline_short.txt", cars),
+    )
+    ok = fc_reply(("prices up 5%", "new_fact", True, "raised fuel prices by 5%"))
+    body = "Aramco raised fuel prices by 5% on Monday."
+    llm = QueueLLM(
+        written(long_h, body), ok, written(long_h, body), ok, written(long_h, body), ok,
+        '{"headline": "Aramco raises fuel prices by 5%"}',
+        ok,
+    )  # fmt: skip
+    res = write_story(llm, prompts, PICK, "en")
+    assert res.headline_shortened and res.written.headline == "Aramco raises fuel prices by 5%"
+    assert res.problems_left == [] and "at most 8 words, in English" in llm.prompts[6]
+
+
+def test_headline_that_stays_long_is_kept(cars: Sector) -> None:
+    long_h = "Saudi Aramco raises fuel prices by five percent this week"
+    prompts = WritePrompts(en_template(cars), headline=load_prompt("headline_short.txt", cars))
+    body = "Aramco raised fuel prices by 5% on Monday."
+    llm = QueueLLM(*[written(long_h, body)] * 3, *[json.dumps({"headline": long_h})] * 2)
+    res = write_story(llm, prompts, PICK, "en")
+    assert not res.headline_shortened and res.written.headline == long_h
+    assert res.problems_left and res.problems_left[0].startswith("The headline has 10 words")
+
+
+def test_prompts_fill_every_placeholder(cars: Sector) -> None:
+    for lang in ("ar", "en"):
+        tpl = render(load_prompt(f"write_{lang}.txt", cars), partial=True, style="S")
+        render(tpl, title="t", source="s", published="p", text="x", feedback="")
+        assert cars.newsletter_name_en in tpl or cars.newsletter_name_ar in tpl
+    render(load_prompt("intro_meme.txt", cars), stories="1. x")
+    render(load_prompt("factcheck.txt", cars), headline="h", body="b", title="t", text="x")
+    render(
+        load_prompt("headline_short.txt", cars),
+        max_words=8, language="English", words=9, headline="h", body="b",
+    )  # fmt: skip
+    assert "fuel_station" in load_prompt("intro_meme.txt", cars)
+
+
+def test_style_guide_has_shared_rules_and_sector_examples(cars: Sector) -> None:
+    ar = style_guide(cars, "ar")
+    assert "60 كلمة" in ar and "10 جمل جيدة" in ar and "5 جمل سيئة" in ar
+    en = style_guide(cars, "en")
+    assert "60 words" in en and "10 good sentences" in en and "5 bad sentences" in en
+
+
+# ---------- the issue ----------
+
+
+def test_upsert_issue_numbers_and_locks(tmp_path: Path) -> None:
+    with connect(tmp_path / "p.db") as conn:
+        assert upsert_issue(conn, "2026-11-29")[1] == 1
+        assert upsert_issue(conn, "2026-12-06")[1] == 2
+        assert upsert_issue(conn, "2026-11-29")[1] == 1  # a rerun keeps its number
+        conn.execute("UPDATE issues SET status = 'approved' WHERE slug = '2026-11-29'")
+        with pytest.raises(IssueLocked):
+            upsert_issue(conn, "2026-11-29")
+
+
+ARTICLES = [
+    ("Fuel prices rise 5% in Saudi Arabia", "Aramco raised fuel prices by 5% on Monday.", 20),
+    ("Riyadh opens 12 new charging stations", "The city opened 12 charging stations.", 18),
+    ("Kuwait raises fines for phone use", "Kuwait raised the fine to 75 dinars.", 16),
+]
+
+
+def seed(conn: Any, week: str) -> None:
+    conn.execute(
+        "INSERT INTO sources (id, name, url, lang, region) "
+        "VALUES (1, 'S', 'https://s', 'en', 'gulf')"
+    )
+    for i, (title, text, total) in enumerate(ARTICLES, 1):
+        conn.execute(
+            "INSERT INTO articles (id, source_id, url, title, text, text_source, published_at, "
+            "lang, publisher, week, status, score_total, scores_json) "
+            "VALUES (?, 1, ?, ?, ?, 'full', '2026-11-25T08:00:00+00:00', 'en', 'Arab News', ?, "
+            "'picked', ?, ?)",
+            (
+                i,
+                f"https://www.arabnews.com/node/{i}",
+                title,
+                text,
+                week,
+                total,
+                json.dumps({"total": total}),
+            ),
+        )
+    conn.commit()
+
+
+class RoutingLLM:
+    """Answers each prompt by its kind; the writer copies the article's first sentence."""
+
+    def generate_json(self, prompt: str, schema: dict[str, Any]) -> str:
+        if "fact-checker" in prompt:
+            return '{"claims": []}'
+        if "same news event" in prompt:
+            return '{"same": false}'
+        if "intro_en" in prompt:
+            cap = {"top_text": "a", "bottom_text": "b"}
+            return json.dumps(
+                {"intro_ar": "أهلًا", "intro_en": "Hi", "template": "traffic",
+                 "meme_ar": cap, "meme_en": cap}
+            )  # fmt: skip
+        fact = prompt.split("Text:\n" if "Text:\n" in prompt else "النص:\n")[1].split(".")[0]
+        if "النسخة العربية" in prompt:
+            nums = "".join(c for c in fact if c.isdigit())
+            return written("عنوان الخبر", f"الخبر باختصار رقم {nums} " + "كلمة " * 20)
+        return written("Headline here", f"{fact}. " + "word " * 20)
+
+
+def test_write_issue_end_to_end(cars: Sector, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TIMEZONE", "Asia/Riyadh")
+    week = "2026-11-29"
+    with connect(cars.db_path) as conn:
+        seed(conn, week)
+    assert [p.article_id for p in load_picks(connect(cars.db_path), week)] == [1, 2, 3]
+
+    code = write_issue(
+        cars, week, Timer(), llm=RoutingLLM(), status_of=lambda url: LinkStatus(200, url)
+    )
+    out = cars.output_dir / week
+    content = json.loads((out / "content.json").read_text("utf-8"))
+    assert code == 0, content["checks"]
+    assert content["issue_number"] == 1 and content["ar"]["dir"] == "rtl"
+    assert [s["headline"] for s in content["en"]["stories"]] == ["Headline here"] * 3
+    assert content["ar"]["meme"] == {"template": "traffic", "top_text": "a", "bottom_text": "b"}
+    assert content["ar"]["stories"][0]["source_name"] == "عرب نيوز"
+    assert content["en"]["stories"][0]["source_name"] == "Arab News"
+    report = (out / "report.md").read_text("utf-8")
+    assert "Checks: PASSED" in report and "### 3. Kuwait raises fines" in report
+    with connect(cars.db_path) as conn:
+        rows = conn.execute("SELECT position, body_ar FROM stories ORDER BY position").fetchall()
+        assert [r["position"] for r in rows] == [1, 2, 3]
+        assert "75" in rows[2]["body_ar"]
+        assert conn.execute("SELECT intro_en FROM issues").fetchone()[0] == "Hi"

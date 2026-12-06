@@ -1,1 +1,836 @@
-"""checks step (filled in a later phase)."""
+"""Checks on a drafted issue. Each problem is a failure (the issue must not go out as it is) or a
+warning (a human should look). The review app shows both; Approve stays a human decision.
+
+write.py runs them after writing (make draft); run_checks() is the entry point.
+
+Failures:
+- fewer than 3 stories, or a story with an empty headline or body
+- a story's article is older than 7 days
+- a source link does not answer HTTP 200
+- a number in a body does not appear in the article (Arabic-Indic digits count as digits)
+- a body has more than 60 words
+- any field of the Arabic edition (headline, body, source name, intro, meme) has English
+  sentences (Latin names of companies and products are fine), or any field of the English
+  edition has Arabic text
+- two stories cover the same event
+- a story's link domain has no outlet name in agent/outlets.yaml
+- the factcheck prompt finds a new fact (a name, website, service, number, date, place,
+  promise ...) that the article does not support; the editor's explanations of why the news
+  matters pass
+Warnings: headline over 8 words (after the writer's rewrites and a shortening prompt), a very
+short body, a story written from the feed summary only, a missing date, a factcheck evidence
+quote that is not in the article, a link that still points at Google News, many Latin words in
+the Arabic body, a check that could not run.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from difflib import SequenceMatcher
+from typing import Any, Literal
+from urllib.parse import urlparse
+
+import httpx
+
+from newsinsimple.ollama import LLM, InvalidReply, ask_json, render
+from newsinsimple.sources import make_client
+from newsinsimple.topic import fold_arabic
+
+MAX_AGE = timedelta(days=7)
+MAX_BODY_WORDS = 60
+MAX_HEADLINE_WORDS = 8
+MIN_BODY_WORDS = 20
+STORIES_PER_ISSUE = 3
+FACTCHECK_CHARS = 5000  # article text given to the factcheck prompt (the writer sees the same)
+TITLE_SIMILARITY = 0.8
+LATIN_SHARE_WARN = 0.25
+
+Level = Literal["fail", "warn"]
+
+
+# ---------- what the checks look at ----------
+
+
+@dataclass(frozen=True)
+class Written:
+    """One story in one language. headline and body come from the writer; source_name comes
+    from agent/outlets.yaml (empty when the link's domain is not listed there)."""
+
+    headline: str
+    body: str
+    source_name: str
+
+
+@dataclass(frozen=True)
+class StoryDraft:
+    position: int
+    article_id: int
+    title: str  # the article's own title
+    article_text: str  # the article's text (full text, or the feed summary)
+    text_source: str  # 'full' or 'summary'
+    published_at: str | None
+    source_url: str
+    ar: Written
+    en: Written
+    source_domain: str = ""  # the link's domain, for the "add it to outlets.yaml" message
+
+    def written(self, lang: str) -> Written:
+        return self.ar if lang == "ar" else self.en
+
+    @property
+    def facts(self) -> str:
+        """What numbers may come from: the title and the text."""
+        return f"{self.title}\n{self.article_text}"
+
+
+@dataclass(frozen=True)
+class Finding:
+    level: Level
+    check: str
+    message: str
+    story: int | None = None  # position 1-3; None for the whole issue
+    lang: str | None = None
+
+    def line(self) -> str:
+        where = f"story {self.story}" if self.story else "issue"
+        if self.lang:
+            where += f" ({self.lang})"
+        return f"[{self.check}] {where}: {self.message}"
+
+
+@dataclass
+class CheckReport:
+    findings: list[Finding] = field(default_factory=list)
+    ran: list[str] = field(default_factory=list)  # names of the checks that ran
+
+    def add(
+        self,
+        level: Level,
+        check: str,
+        message: str,
+        story: int | None = None,
+        lang: str | None = None,
+    ) -> None:
+        self.findings.append(Finding(level, check, message, story, lang))
+
+    @property
+    def failures(self) -> list[Finding]:
+        return [f for f in self.findings if f.level == "fail"]
+
+    @property
+    def warnings(self) -> list[Finding]:
+        return [f for f in self.findings if f.level == "warn"]
+
+    @property
+    def ok(self) -> bool:
+        return not self.failures
+
+    def to_dict(self) -> dict[str, Any]:
+        def rows(items: list[Finding]) -> list[dict[str, Any]]:
+            return [
+                {"check": f.check, "story": f.story, "lang": f.lang, "message": f.message}
+                for f in items
+            ]
+
+        return {
+            "ok": self.ok,
+            "checks_run": self.ran,
+            "failures": rows(self.failures),
+            "warnings": rows(self.warnings),
+        }
+
+    def to_markdown(self) -> str:
+        head = "PASSED" if self.ok else f"FAILED ({len(self.failures)} failures)"
+        out = [f"## Checks: {head}, {len(self.warnings)} warnings", ""]
+        out.append(f"Checks run: {', '.join(self.ran)}")
+        out += ["", f"### Failures ({len(self.failures)})", ""]
+        out += [f"- {f.line()}" for f in self.failures] or ["- none"]
+        out += ["", f"### Warnings ({len(self.warnings)})", ""]
+        out += [f"- {f.line()}" for f in self.warnings] or ["- none"]
+        return "\n".join(out) + "\n"
+
+
+# ---------- words ----------
+
+_WORD = re.compile(r"\w")
+_ARABIC_LETTER = re.compile(r"[ء-يٮ-ۓ]")
+_LATIN_LETTER = re.compile(r"[A-Za-z]")
+_EDGE_PUNCT = re.compile(r"^[^\w]+|[^\w]+$")
+ENGLISH_FUNCTION_WORDS = frozenset(
+    "the a an is are was were will be been has have had of to in on for with and or but its "
+    "it this that these those by from as at than which who would could should can not".split()
+)
+
+
+def count_words(text: str) -> int:
+    """Words separated by spaces; a token of punctuation only (like ، or -) is not a word.
+    Arabic prefixes and suffixes are part of their word (والكتاب is one word)."""
+    return sum(1 for tok in text.split() if _WORD.search(tok))
+
+
+def english_sentences(text: str) -> list[str]:
+    """Runs of Latin-script words in an Arabic text that read like English sentences rather
+    than names: 4+ Latin words with an English function word (the, is, of ...), or 6+ in a row.
+    Numbers inside a run (Model 3) do not break it."""
+    runs: list[list[str]] = [[]]
+    for tok in text.split():
+        word = _EDGE_PUNCT.sub("", tok)
+        if not word:
+            continue
+        if _LATIN_LETTER.search(word) and not _ARABIC_LETTER.search(word):
+            runs[-1].append(word)
+        elif word.isdigit() and runs[-1]:
+            runs[-1].append(word)
+        elif runs[-1]:
+            runs.append([])
+    found = []
+    for run in runs:
+        latin = [w for w in run if _LATIN_LETTER.search(w)]
+        has_function_word = any(w.lower() in ENGLISH_FUNCTION_WORDS for w in latin)
+        if (len(latin) >= 4 and has_function_word) or len(latin) >= 6:
+            found.append(" ".join(run))
+    return found
+
+
+def latin_share(text: str) -> float:
+    words = [t for t in text.split() if _WORD.search(t)]
+    if not words:
+        return 0.0
+    latin = sum(1 for w in words if _LATIN_LETTER.search(w) and not _ARABIC_LETTER.search(w))
+    return latin / len(words)
+
+
+# ---------- numbers ----------
+
+_TO_WESTERN = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹٫٬", "01234567890123456789.,")
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+_THOUSANDS = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?")
+_SCALES = {
+    "thousand": 3,
+    "k": 3,
+    "ألف": 3,
+    "الف": 3,
+    "آلاف": 3,
+    "الاف": 3,
+    "million": 6,
+    "millions": 6,
+    "m": 6,
+    "mn": 6,
+    "مليون": 6,
+    "ملايين": 6,
+    "billion": 9,
+    "billions": 9,
+    "bn": 9,
+    "مليار": 9,
+    "مليارات": 9,
+    "trillion": 12,
+    "تريليون": 12,
+}
+_SCALE_AFTER = re.compile(
+    r"\s*(" + "|".join(sorted(_SCALES, key=len, reverse=True)) + r")\b", re.IGNORECASE
+)
+
+
+def to_western_digits(text: str) -> str:
+    """Arabic-Indic (٠-٩) and Persian (۰-۹) digits, ٫ and ٬ to 0-9, '.' and ','."""
+    return text.translate(_TO_WESTERN)
+
+
+def normalize_number(token: str) -> list[str]:
+    """Canonical forms of one number token: '1,200' -> ['1200'], '2.50' -> ['2.5'], '٣' -> ['3'].
+    A token that is not one number (a date like 1.12.2026) gives its parts."""
+    t = to_western_digits(token)
+    if _THOUSANDS.fullmatch(t):
+        t = t.replace(",", "")
+    elif t.count(",") == 1 and "." not in t:
+        t = t.replace(",", ".")  # decimal comma: 1,5
+    try:
+        return [_canon(Decimal(t))]
+    except InvalidOperation:
+        return [_canon(Decimal(p)) for p in re.split(r"[.,]", t) if p]
+
+
+def _canon(d: Decimal) -> str:
+    if d == d.to_integral_value():
+        return str(int(d))
+    return format(d.normalize(), "f")
+
+
+def numbers_in(text: str) -> list[tuple[str, list[str], int]]:
+    """(token as written, canonical forms, scale exponent of a word right after it or 0)."""
+    western = to_western_digits(text)
+    out = []
+    for m in _NUMBER.finditer(western):
+        scale = _SCALE_AFTER.match(western, m.end())
+        exp = _SCALES[scale.group(1).lower()] if scale else 0
+        out.append((text[m.start() : m.end()], normalize_number(m.group(0)), exp))
+    return out
+
+
+def _scaled(form: str, exp: int) -> str:
+    return _canon(Decimal(form).scaleb(exp))
+
+
+NUMBER_WORDS = {
+    "first": 1,
+    "second": 2,
+    "third": 3,
+    "الأول": 1,
+    "الاول": 1,
+    "الأولى": 1,
+    "الاولى": 1,
+    "الثاني": 2,
+    "الثانية": 2,
+    "الثالث": 3,
+    "الثالثة": 3,
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+    "واحد": 1,
+    "واحدة": 1,
+    "اثنان": 2,
+    "اثنين": 2,
+    "اثنتين": 2,
+    "ثلاث": 3,
+    "ثلاثة": 3,
+    "أربع": 4,
+    "أربعة": 4,
+    "خمس": 5,
+    "خمسة": 5,
+    "ست": 6,
+    "ستة": 6,
+    "سبع": 7,
+    "سبعة": 7,
+    "ثماني": 8,
+    "ثمانية": 8,
+    "تسع": 9,
+    "تسعة": 9,
+    "عشر": 10,
+    "عشرة": 10,
+}
+_NUMBER_WORD = re.compile(
+    r"(?<![^\W\d_])(?:[وبل]?(?:ال)?)("
+    + "|".join(sorted(NUMBER_WORDS, key=len, reverse=True))
+    + r")(?![^\W\d_])",
+    re.IGNORECASE,
+)
+
+
+def number_forms(text: str) -> set[str]:
+    """Every canonical number in a text, also multiplied out when a scale word follows it
+    ('1.5 million' gives 1.5 and 1500000). Small numbers written as words (three, ثلاثة)
+    count too, so a body may write them as digits."""
+    forms: set[str] = {str(NUMBER_WORDS[m.group(1).lower()]) for m in _NUMBER_WORD.finditer(text)}
+    for _, canon, exp in numbers_in(text):
+        forms.update(canon)
+        if exp:
+            forms.update(_scaled(c, exp) for c in canon)
+    return forms
+
+
+def missing_numbers(body: str, article: str) -> list[str]:
+    """Numbers in `body` (as written there) that do not appear in `article`."""
+    known = number_forms(article)
+    missing = []
+    for token, canon, exp in numbers_in(body):
+        ok = all(c in known or (exp and _scaled(c, exp) in known) for c in canon)
+        if not ok and token not in missing:
+            missing.append(token)
+    return missing
+
+
+# ---------- dates and links ----------
+
+
+def parse_time(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+@dataclass(frozen=True)
+class LinkStatus:
+    status: int | None  # None when the request failed
+    final_url: str
+    error: str = ""
+
+
+def http_status(url: str, client: httpx.Client | None = None) -> LinkStatus:
+    """GET the link (following redirects) and return the final status."""
+    own = client is None
+    c = client or make_client()
+    try:
+        r = c.get(url, follow_redirects=True, timeout=20)
+        return LinkStatus(r.status_code, str(r.url))
+    except httpx.HTTPError as e:
+        return LinkStatus(None, url, e.__class__.__name__)
+    finally:
+        if own:
+            c.close()
+
+
+# ---------- model checks ----------
+
+NEW_FACT, EXPLANATION = "new_fact", "editor_explanation"
+NOT_FOUND = "not found"
+FACTCHECK_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "claims": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "claim": {"type": "string"},
+                    "kind": {"type": "string", "enum": [NEW_FACT, EXPLANATION]},
+                    "evidence": {"type": "string"},
+                    "supported": {"type": "boolean"},
+                    "why": {"type": "string"},
+                },
+                "required": ["claim", "kind", "evidence", "supported", "why"],
+            },
+        }
+    },
+    "required": ["claims"],
+}
+SAME_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {"same": {"type": "boolean"}},
+    "required": ["same"],
+}
+# Specific things are facts whatever the model calls them: digits and web addresses.
+_ALWAYS_FACT = re.compile(
+    r"[0-9٠-٩]|\b[\w-]+\.(?:com|net|org|sa|ae|qa|kw|bh|om|gov|io|co)\b", re.IGNORECASE
+)
+
+
+@dataclass(frozen=True)
+class Claim:
+    claim: str
+    kind: str  # new_fact or editor_explanation
+    supported: bool
+    evidence: str  # the article sentence it was checked against, or "not found"
+    why: str = ""
+    evidence_in_article: bool = True  # False when the quoted evidence is not in the article
+
+    @property
+    def flagged(self) -> bool:
+        """A failure: a new fact the article does not support."""
+        return self.kind == NEW_FACT and not self.supported
+
+
+def _fold(text: str) -> list[str]:
+    return re.findall(r"\w+", fold_arabic(to_western_digits(text)).lower())
+
+
+def quote_in_text(quote: str, text: str, min_share: float = 0.7) -> bool:
+    """True if `quote` is in `text`, allowing small differences: 70% of its words appear
+    in the article, in any order."""
+    words = _fold(quote)
+    if not words:
+        return False
+    have = set(_fold(text))
+    return sum(1 for w in words if w in have) / len(words) >= min_share
+
+
+# Places by country or region, in both languages: an explanation that names a place the
+# article does not name is a new fact (the story is about Qatar, the summary says "the Gulf").
+PLACES: dict[str, tuple[str, ...]] = {
+    "Saudi Arabia": (
+        "saudi",
+        "kingdom",
+        "riyadh",
+        "jeddah",
+        "السعودية",
+        "السعودي",
+        "المملكة",
+        "الرياض",
+        "جدة",
+    ),
+    "the UAE": (
+        "uae",
+        "emirates",
+        "emirati",
+        "dubai",
+        "abu dhabi",
+        "الإمارات",
+        "الاماراتي",
+        "دبي",
+        "أبوظبي",
+        "ابوظبي",
+    ),
+    "Qatar": ("qatar", "doha", "قطر", "الدوحة"),
+    "Kuwait": ("kuwait", "الكويت"),
+    "Bahrain": ("bahrain", "البحرين"),
+    "Oman": ("oman", "muscat", "عمان", "مسقط"),
+    "the Gulf": ("gulf", "gcc", "الخليج", "خليجي", "الخليجي", "الخليجية"),
+}
+_PLACE_PATTERNS = {
+    place: re.compile(
+        r"(?<![^\W\d_])(?:[وبلف]?)(?:"
+        + "|".join(re.escape(fold_arabic(a)) for a in aliases)
+        + r")(?![^\W\d_])",
+        re.IGNORECASE,
+    )
+    for place, aliases in PLACES.items()
+}
+
+
+def places_in(text: str) -> set[str]:
+    folded = fold_arabic(text)
+    return {place for place, pat in _PLACE_PATTERNS.items() if pat.search(folded)}
+
+
+def parse_factcheck(data: dict[str, Any], article: str = "", summary: str = "") -> list[Claim]:
+    """Claims from the model's reply, with code rules on top:
+    - a claim that is not in the summary (the model made it up) is dropped
+    - a claim with digits or a web address is a new_fact whatever the model says
+    - an explanation that names a place the article does not name is an unsupported new_fact
+    - a new_fact with no evidence is not supported"""
+    items = data["claims"]
+    if not isinstance(items, list):
+        raise InvalidReply("claims is not a list")
+    claims = []
+    article_places = places_in(article)
+    for it in items:
+        if not isinstance(it, dict) or not str(it.get("claim", "")).strip():
+            continue
+        text = " ".join(str(it["claim"]).split())
+        if summary and not quote_in_text(text, summary, 0.6):
+            continue
+        extra_places = places_in(text) - article_places if article else set()
+        if str(it.get("kind")) == EXPLANATION and extra_places:
+            names = ", ".join(sorted(extra_places))
+            claims.append(
+                Claim(
+                    text,
+                    NEW_FACT,
+                    False,
+                    NOT_FOUND,
+                    f"names {names}, which the article does not mention",
+                )
+            )
+            continue
+        kind = NEW_FACT if str(it.get("kind")) != EXPLANATION else EXPLANATION
+        if _ALWAYS_FACT.search(text):
+            kind = NEW_FACT
+        evidence = " ".join(str(it.get("evidence", "")).split())
+        no_evidence = evidence.strip(" .\"'").lower() in ("", "-", NOT_FOUND)
+        if kind == NEW_FACT and no_evidence:
+            evidence = NOT_FOUND
+        supported = it.get("supported") is True and not (kind == NEW_FACT and no_evidence)
+        found = no_evidence or not article or quote_in_text(evidence, article)
+        claims.append(Claim(text, kind, supported, evidence, str(it.get("why", "")).strip(), found))
+    return claims
+
+
+def factcheck(
+    llm: LLM, template: str, written: Written, title: str, article_text: str
+) -> list[Claim]:
+    text = article_text[:FACTCHECK_CHARS]
+    prompt = render(template, headline=written.headline, body=written.body, title=title, text=text)
+    summary = f"{written.headline}\n{written.body}"
+    return ask_json(
+        llm, prompt, FACTCHECK_SCHEMA, lambda d: parse_factcheck(d, f"{title}\n{text}", summary)
+    )
+
+
+def same_event(llm: LLM, template: str, a: StoryDraft, b: StoryDraft) -> bool:
+    prompt = render(
+        template,
+        a=f"{a.en.headline} ({a.title}): {a.en.body}",
+        b=f"{b.en.headline} ({b.title}): {b.en.body}",
+    )
+    return ask_json(llm, prompt, SAME_SCHEMA, lambda d: bool(d["same"]))
+
+
+# ---------- the checks ----------
+
+
+def check_complete(stories: Sequence[StoryDraft], rep: CheckReport) -> None:
+    rep.ran.append("complete")
+    if len(stories) < STORIES_PER_ISSUE:
+        rep.add("fail", "complete", f"{len(stories)} stories, need {STORIES_PER_ISSUE}")
+    for s in stories:
+        for lang in ("ar", "en"):
+            w = s.written(lang)
+            if not w.headline.strip() or not w.body.strip():
+                rep.add("fail", "complete", "empty headline or body", s.position, lang)
+        if s.text_source != "full":
+            rep.add(
+                "warn",
+                "complete",
+                "written from the feed summary only (full text failed): read the source",
+                s.position,
+            )
+
+
+def check_dates(stories: Sequence[StoryDraft], now: datetime, rep: CheckReport) -> None:
+    rep.ran.append("date")
+    for s in stories:
+        when = parse_time(s.published_at)
+        if when is None:
+            rep.add("warn", "date", f"no publish date ({s.published_at!r})", s.position)
+        elif now - when > MAX_AGE:
+            age = (now - when).days
+            rep.add("fail", "date", f"published {when:%Y-%m-%d}, {age} days ago", s.position)
+        elif when - now > timedelta(days=1):
+            rep.add("warn", "date", f"publish date {when:%Y-%m-%d} is in the future", s.position)
+
+
+def check_links(
+    stories: Sequence[StoryDraft], status_of: Callable[[str], LinkStatus], rep: CheckReport
+) -> None:
+    rep.ran.append("link")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(status_of, [s.source_url for s in stories]))
+    for s, r in zip(stories, results, strict=True):
+        if r.status != 200:
+            got = f"HTTP {r.status}" if r.status is not None else f"no answer ({r.error})"
+            rep.add("fail", "link", f"{got}: {s.source_url}", s.position)
+        if urlparse(r.final_url).netloc == "news.google.com":
+            rep.add("warn", "link", "link is a Google News page, not the outlet", s.position)
+
+
+def check_lengths(stories: Sequence[StoryDraft], rep: CheckReport) -> None:
+    rep.ran.append("length")
+    for s in stories:
+        for lang in ("ar", "en"):
+            w = s.written(lang)
+            n = count_words(w.body)
+            if n > MAX_BODY_WORDS:
+                rep.add(
+                    "fail", "length", f"body has {n} words (max {MAX_BODY_WORDS})", s.position, lang
+                )
+            elif 0 < n < MIN_BODY_WORDS:
+                rep.add("warn", "length", f"body has only {n} words", s.position, lang)
+            h = count_words(w.headline)
+            if h > MAX_HEADLINE_WORDS:
+                rep.add(
+                    "warn",
+                    "length",
+                    f"headline has {h} words (max {MAX_HEADLINE_WORDS})",
+                    s.position,
+                    lang,
+                )
+
+
+def check_numbers(stories: Sequence[StoryDraft], rep: CheckReport) -> None:
+    rep.ran.append("numbers")
+    for s in stories:
+        for lang in ("ar", "en"):
+            w = s.written(lang)
+            for where, text in (("body", w.body), ("headline", w.headline)):
+                missing = missing_numbers(text, s.facts)
+                if missing:
+                    rep.add(
+                        "fail",
+                        "numbers",
+                        f"{where} numbers not in the article: {', '.join(missing)}",
+                        s.position,
+                        lang,
+                    )
+
+
+def check_sources(stories: Sequence[StoryDraft], rep: CheckReport) -> None:
+    rep.ran.append("source")
+    for s in stories:
+        if not s.ar.source_name or not s.en.source_name:
+            rep.add(
+                "fail",
+                "source",
+                f"no outlet name for {s.source_domain or s.source_url}: add it under "
+                f"domains: in agent/outlets.yaml, e.g. "
+                f"{s.source_domain or 'example.com'}: {{name_ar: ..., name_en: ...}}",
+                s.position,
+            )
+
+
+def edition_fields(
+    stories: Sequence[StoryDraft], lang: str, extras: Mapping[str, Mapping[str, str]] | None
+) -> list[tuple[int | None, str, str]]:
+    """(story position or None, field name, text) for every text of one edition."""
+    out: list[tuple[int | None, str, str]] = []
+    for s in stories:
+        w = s.written(lang)
+        out += [
+            (s.position, "headline", w.headline),
+            (s.position, "body", w.body),
+            (s.position, "source name", w.source_name),
+        ]
+    for name, text in ((extras or {}).get(lang) or {}).items():
+        out.append((None, name, text))
+    return out
+
+
+def check_language(
+    stories: Sequence[StoryDraft],
+    rep: CheckReport,
+    extras: Mapping[str, Mapping[str, str]] | None = None,
+) -> None:
+    """Every field of each edition: no English sentences in the Arabic, no Arabic in the
+    English. `extras` adds the issue's other texts by language: {"ar": {"intro": ...}}."""
+    rep.ran.append("language")
+    for pos, name, text in edition_fields(stories, "ar", extras):
+        for sentence in english_sentences(text):
+            rep.add("fail", "language", f"English in the Arabic {name}: {sentence!r}", pos, "ar")
+    for s in stories:
+        share = latin_share(s.ar.body)
+        if share > LATIN_SHARE_WARN:
+            rep.add(
+                "warn",
+                "language",
+                f"{share:.0%} of the Arabic body is Latin script",
+                s.position,
+                "ar",
+            )
+    for pos, name, text in edition_fields(stories, "en", extras):
+        if _ARABIC_LETTER.search(text):
+            rep.add("fail", "language", f"Arabic text in the English {name}: {text!r}", pos, "en")
+
+
+def check_same_event(
+    stories: Sequence[StoryDraft],
+    same: Callable[[StoryDraft, StoryDraft], bool] | None,
+    rep: CheckReport,
+) -> None:
+    rep.ran.append("same-event")
+    for i, a in enumerate(stories):
+        for b in stories[i + 1 :]:
+            pair = f"stories {a.position} and {b.position}"
+            if a.article_id == b.article_id or a.source_url == b.source_url:
+                rep.add("fail", "same-event", f"{pair} use the same article")
+                continue
+            ratio = SequenceMatcher(None, a.title.lower(), b.title.lower()).ratio()
+            if ratio >= TITLE_SIMILARITY:
+                rep.add("fail", "same-event", f"{pair} have near-identical titles")
+                continue
+            if same is None:
+                continue
+            try:
+                if same(a, b):
+                    rep.add("fail", "same-event", f"{pair} cover the same event (model check)")
+            except (InvalidReply, httpx.HTTPError) as e:
+                rep.add("warn", "same-event", f"{pair}: model check failed ({e})")
+    if same is None:
+        rep.add("warn", "same-event", "model check skipped")
+
+
+def check_factcheck(
+    stories: Sequence[StoryDraft],
+    results: Mapping[tuple[int, str], list[Claim] | None] | None,
+    rep: CheckReport,
+) -> None:
+    """`results` maps (position, lang) to the factcheck's claims, or None if it failed.
+    Only a new_fact the article does not support fails; explanations pass."""
+    rep.ran.append("factcheck")
+    if results is None:
+        rep.add("warn", "factcheck", "skipped (no model)")
+        return
+    for s in stories:
+        for lang in ("ar", "en"):
+            claims = results.get((s.position, lang))
+            if claims is None:
+                rep.add(
+                    "warn", "factcheck", "could not run (no valid model reply)", s.position, lang
+                )
+                continue
+            for c in claims:
+                if c.flagged:
+                    rep.add("fail", "factcheck", claim_line(c), s.position, lang)
+                elif c.kind == NEW_FACT and not c.evidence_in_article:
+                    rep.add(
+                        "warn",
+                        "factcheck",
+                        f"evidence quote not found in the article, check by hand: {claim_line(c)}",
+                        s.position,
+                        lang,
+                    )
+
+
+def claim_line(c: Claim) -> str:
+    why = f" ({c.why})" if c.why else ""
+    return f"unsupported new fact: {c.claim!r}; article: {c.evidence!r}{why}"
+
+
+def run_factchecks(
+    llm: LLM, template: str, stories: Sequence[StoryDraft]
+) -> dict[tuple[int, str], list[Claim] | None]:
+    out: dict[tuple[int, str], list[Claim] | None] = {}
+    for s in stories:
+        for lang in ("ar", "en"):
+            try:
+                out[(s.position, lang)] = factcheck(
+                    llm, template, s.written(lang), s.title, s.article_text
+                )
+            except (InvalidReply, httpx.HTTPError):
+                out[(s.position, lang)] = None
+    return out
+
+
+def run_checks(
+    stories: Sequence[StoryDraft],
+    now: datetime,
+    status_of: Callable[[str], LinkStatus] = http_status,
+    same: Callable[[StoryDraft, StoryDraft], bool] | None = None,
+    factchecks: Mapping[tuple[int, str], list[Claim] | None] | None = None,
+    extras: Mapping[str, Mapping[str, str]] | None = None,
+) -> CheckReport:
+    """Every check. Model checks run only when `same` and `factchecks` are given. `extras`:
+    the issue's other texts by language (intro, meme) for the language check."""
+    rep = CheckReport()
+    check_complete(stories, rep)
+    check_sources(stories, rep)
+    check_dates(stories, now, rep)
+    check_links(stories, status_of, rep)
+    check_lengths(stories, rep)
+    check_numbers(stories, rep)
+    check_language(stories, rep, extras)
+    check_same_event(stories, same, rep)
+    check_factcheck(stories, factchecks, rep)
+    return rep
+
+
+HEADLINE_PROBLEM = "The headline has"  # start of the headline problem in local_problems()
+
+
+def local_problems(w: Written, lang: str, facts: str) -> list[str]:
+    """Problems the writer can fix by rewriting (no network, no model), as plain sentences
+    for a retry prompt. Empty when the text passes. `facts` is the article title and text."""
+    problems = []
+    n = count_words(w.body)
+    if n > MAX_BODY_WORDS:
+        problems.append(f"The body has {n} words; it must have at most {MAX_BODY_WORDS - 5}.")
+    h = count_words(w.headline)
+    if h > MAX_HEADLINE_WORDS:
+        problems.append(f"The headline has {h} words; it must have at most {MAX_HEADLINE_WORDS}.")
+    missing = missing_numbers(f"{w.headline} {w.body}", facts)
+    if missing:
+        problems.append(
+            f"These numbers are not in the article: {', '.join(missing)}. "
+            "Use only numbers that appear in the article, or leave them out."
+        )
+    if lang == "ar":
+        for s in english_sentences(f"{w.headline} {w.body}"):
+            problems.append(f"Remove this English text and say it in Arabic: {s}")
+    elif _ARABIC_LETTER.search(w.headline + w.body):
+        problems.append("Write in English only, with no Arabic letters.")
+    return problems

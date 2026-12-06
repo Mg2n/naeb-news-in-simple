@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import calendar
 import hashlib
+import json
 import time
 from dataclasses import dataclass, fields
 from datetime import UTC, date, datetime, timedelta
@@ -161,13 +162,24 @@ def outlet_key(name: str) -> str:
     return " ".join(fold_arabic(name).lower().split())
 
 
-def load_outlets(path: Path = OUTLETS_FILE) -> dict[str, str]:
-    """{folded outlet name: 2-letter country code}. Raises ValueError on a bad file."""
+DOMAINS_KEY = "domains"  # outlets.yaml section with display names by web domain
+
+
+def _outlets_raw(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"{path.name} must be a mapping")
+    return raw
+
+
+def load_outlets(path: Path = OUTLETS_FILE) -> dict[str, str]:
+    """{folded outlet name: 2-letter country code}. Raises ValueError on a bad file."""
     out: dict[str, str] = {}
-    for code, names in raw.items():
+    for code, names in _outlets_raw(path).items():
+        if code == DOMAINS_KEY:
+            continue
         if not (isinstance(code, str) and len(code) == 2 and isinstance(names, list)):
             raise ValueError(f"{path.name}: '{code}' must be a 2-letter code with a list of names")
         for name in names:
@@ -179,5 +191,52 @@ def load_outlets(path: Path = OUTLETS_FILE) -> dict[str, str]:
 
 
 def outlets_version(path: Path = OUTLETS_FILE) -> str:
-    """Changes when outlets.yaml changes, so cached scores are redone."""
-    return hashlib.sha1(path.read_bytes()).hexdigest()[:8] if path.exists() else "none"
+    """Changes when the outlet countries change, so cached scores are redone. The display
+    names (domains:) are not part of it: they do not change scores."""
+    if not path.exists():
+        return "none"
+    countries = json.dumps(sorted(load_outlets(path).items()), ensure_ascii=False)
+    return hashlib.sha1(countries.encode()).hexdigest()[:8]
+
+
+@dataclass(frozen=True)
+class OutletName:
+    domain: str  # the outlets.yaml key it matched
+    name_ar: str
+    name_en: str
+
+
+def load_outlet_names(path: Path = OUTLETS_FILE) -> dict[str, OutletName]:
+    """{domain: display names} from the domains: section. Raises ValueError on a bad entry."""
+    section = _outlets_raw(path).get(DOMAINS_KEY) or {}
+    if not isinstance(section, dict):
+        raise ValueError(f"{path.name}: {DOMAINS_KEY} must map a domain to name_ar and name_en")
+    out: dict[str, OutletName] = {}
+    for domain, names in section.items():
+        ar = str((names or {}).get("name_ar", "")).strip() if isinstance(names, dict) else ""
+        en = str((names or {}).get("name_en", "")).strip() if isinstance(names, dict) else ""
+        if not ar or not en:
+            raise ValueError(f"{path.name}: {DOMAINS_KEY}.{domain} needs name_ar and name_en")
+        key = bare_domain(str(domain))
+        out[key] = OutletName(key, ar, en)
+    return out
+
+
+def bare_domain(url_or_domain: str) -> str:
+    """'https://www.Example.com/a' -> 'example.com'."""
+    text = url_or_domain.strip()
+    host = urlparse(text).netloc if "//" in text else text.split("/")[0]
+    host = host.lower().split(":")[0]
+    return host.removeprefix("www.")
+
+
+def outlet_for_url(url: str, names: dict[str, OutletName]) -> OutletName | None:
+    """The outlet whose domain is the link's domain or a parent of it (english.aawsat.com
+    matches aawsat.com)."""
+    host = bare_domain(url)
+    parts = host.split(".")
+    for i in range(len(parts) - 1):
+        hit = names.get(".".join(parts[i:]))
+        if hit:
+            return hit
+    return None

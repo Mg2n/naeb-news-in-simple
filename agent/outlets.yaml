@@ -25,3 +25,65 @@ QA: [جريدة الشرق, الراية, Gulf Times, The Peninsula]
 BH: [أخبار الخليج, Gulf Daily News]
 KW: [القبس, الأنباء الكويتية, Arab Times]
 OM: [Times of Oman, Muscat Daily]
+
+# Display names of outlets by web domain, shared by every sector. The writer never names a
+# source: each story's source name comes from here, matched by its article link's domain
+# ("www." dropped; a subdomain like english.aawsat.com also matches aawsat.com). A story whose
+# domain is missing fails the "source" check, which names the domain to add.
+domains:
+  # Saudi Arabia
+  arabnews.com: {name_ar: عرب نيوز, name_en: Arab News}
+  saudigazette.com.sa: {name_ar: سعودي جازيت, name_en: Saudi Gazette}
+  argaam.com: {name_ar: أرقام, name_en: Argaam}
+  aleqt.com: {name_ar: الاقتصادية, name_en: Al Eqtisadiah}
+  sabq.org: {name_ar: سبق, name_en: Sabq}
+  okaz.com.sa: {name_ar: عكاظ, name_en: Okaz}
+  alwatan.com.sa: {name_ar: الوطن السعودية, name_en: Al Watan (Saudi Arabia)}
+  aawsat.com: {name_ar: الشرق الأوسط, name_en: Asharq Al-Awsat}
+  spa.gov.sa: {name_ar: وكالة الأنباء السعودية, name_en: Saudi Press Agency}
+  saudiauto.com.sa: {name_ar: سعودي أوتو, name_en: Saudi Auto}
+  assayyarat.com: {name_ar: السيارات, name_en: Assayyarat}
+  maaal.com: {name_ar: صحيفة مال, name_en: Maaal}
+  twaslnews.com: {name_ar: شبكة تواصل الإخبارية, name_en: Tawasul News}
+  alshaamal.com: {name_ar: صحيفة الشمال, name_en: Al Shamal}
+  ajel.sa: {name_ar: صحيفة عاجل, name_en: Ajel}
+  alsaudi.news: {name_ar: السعودي اليوم, name_en: Alsaudi News}
+  asharqbusiness.com: {name_ar: الشرق بلومبرغ, name_en: Asharq Business}
+  arabgt.com: {name_ar: عرب جي تي, name_en: ArabGT}
+  # UAE
+  alkhaleej.ae: {name_ar: صحيفة الخليج, name_en: Al Khaleej}
+  gulfnews.com: {name_ar: جلف نيوز, name_en: Gulf News}
+  khaleejtimes.com: {name_ar: خليج تايمز, name_en: Khaleej Times}
+  thenationalnews.com: {name_ar: ذا ناشيونال, name_en: The National}
+  emirates247.com: {name_ar: الإمارات 24/7, name_en: Emirates 24|7}
+  albayan.ae: {name_ar: البيان, name_en: Al Bayan}
+  emaratalyoum.com: {name_ar: الإمارات اليوم, name_en: Emarat Al Youm}
+  akhbrna.ae: {name_ar: أخبرنا, name_en: Akhbrna}
+  arabianbusiness.com: {name_ar: أريبيان بزنس, name_en: Arabian Business}
+  gulfbusiness.com: {name_ar: جلف بزنس, name_en: Gulf Business}
+  zawya.com: {name_ar: زاوية, name_en: Zawya}
+  alarabiya.net: {name_ar: العربية, name_en: Al Arabiya}
+  drivearabia.com: {name_ar: درايف أرابيا, name_en: DriveArabia}
+  tbreak.com: {name_ar: تي بريك, name_en: Tbreak}
+  # Qatar, Kuwait, Bahrain, Oman
+  al-sharq.com: {name_ar: الشرق القطرية, name_en: Al Sharq (Qatar)}
+  raya.com: {name_ar: الراية, name_en: Al Raya}
+  gulf-times.com: {name_ar: جلف تايمز, name_en: Gulf Times}
+  thepeninsulaqatar.com: {name_ar: ذا بينينسولا, name_en: The Peninsula}
+  alqabas.com: {name_ar: القبس, name_en: Al Qabas}
+  arabtimesonline.com: {name_ar: عرب تايمز, name_en: Arab Times}
+  akhbar-alkhaleej.com: {name_ar: أخبار الخليج, name_en: Akhbar Al Khaleej}
+  gdnonline.com: {name_ar: جلف ديلي نيوز, name_en: Gulf Daily News}
+  timesofoman.com: {name_ar: تايمز أوف عمان, name_en: Times of Oman}
+  muscatdaily.com: {name_ar: مسقط ديلي, name_en: Muscat Daily}
+  # Global
+  reuters.com: {name_ar: رويترز, name_en: Reuters}
+  electrek.co: {name_ar: إلكتريك, name_en: Electrek}
+  insideevs.com: {name_ar: إنسايد إي في إس, name_en: InsideEVs}
+  motor1.com: {name_ar: موتور 1, name_en: Motor1}
+  autocar.co.uk: {name_ar: أوتوكار, name_en: Autocar}
+  caranddriver.com: {name_ar: كار آند درايفر, name_en: Car and Driver}
+  carscoops.com: {name_ar: كار سكوبس, name_en: Carscoops}
+  electrive.com: {name_ar: إلكتريف, name_en: Electrive}
+  motory.com: {name_ar: موتري, name_en: Motory}
+  yallamotor.com: {name_ar: يلا موتور, name_en: YallaMotor}
