@@ -7,13 +7,12 @@ A free weekly newsletter that explains the week's 3 most important car stories f
 2. It writes an Arabic edition and an English edition (each written from the facts, not translated), makes photo cards and a meme, and runs checks. Then it finds up to 3 licensed photos per story for the card backgrounds.
 3. A founder reviews both editions in the review app (localhost:8000): edits, picks the meme and each story's photo (or no photo), marks check failures "reviewed, OK".
 4. "Export copy kit" (or make kit) writes data/<sector>/kits/<slug>/: per language the cards, meme, Mishwar image and kit.md (every text block in order), a browser preview of each email, and a zip per language.
-5. The founder pastes the kit into Brevo by hand and sends from Brevo. There is no website and no automatic sending for now.
+5. The project ends at the exported copy kit. The founder handles Brevo, the sending domain and sending, outside this repo. There is no website and no automatic sending.
 6. Each issue carries Mishwar, a weekly route puzzle, as an image; the next week's kit carries its solution.
 
 ## Hard rules
 - All AI runs locally through Ollama. Never add a paid AI API.
-- Nothing is sent to subscribers without a human review. The agent never sends email or publishes anything; the founder sends from Brevo.
-- Only confirmed (double opt-in) subscribers receive issues (a Brevo double opt-in form and list). Every email has Brevo's one-click unsubscribe link ({{ unsubscribe }}).
+- Nothing leaves this computer without a human review. The agent never sends email, publishes anything or calls the Brevo API; its output is the copy kit. Each kit email keeps Brevo's {{ unsubscribe }} tag in its footer.
 - Never invent facts. Every number in a story must appear in its source article. Every story links to its source.
 - Only photos with a reuse licence or from official press sites, always credited. Wikimedia Commons files under CC0, public domain, CC BY or CC BY-SA; or a brand's official press site (editorial use, "Photo: <brand>"). Never the news article's own photo (nothing from the story's website). Memes use only our own templates.
 - Arabic is the default language. Arabic pages and emails use dir="rtl" lang="ar".
@@ -23,7 +22,7 @@ A free weekly newsletter that explains the week's 3 most important car stories f
 ## Stack
 - agent/: Python 3.12, uv, feedparser, trafilatura, httpx, Pillow, arabic-reshaper, python-bidi, Jinja2, FastAPI + HTMX (review app), SQLite at data/pipeline.db
 - Local AI: Ollama, model from OLLAMA_MODEL (default qwen3:14b); headline triage uses TRIAGE_MODEL (qwen3:8b, faster; empty means OLLAMA_MODEL). Every call sends "think": false
-- Email: Brevo, by hand (paste the copy kit into a campaign; free plan: 300 emails a day)
+- Output: the copy kit (pasted into Brevo by the founder; sending is out of scope)
 - site/ (PARKED: kept in the repo, tested in CI, not deployed): Astro + TypeScript on Cloudflare Workers, D1 subscribers and per-sector subscriptions, self-hosted IBM Plex Sans Arabic, Turnstile, Web Analytics
 - CI: GitHub Actions (ruff + pytest for agent; npm test, astro check + build for the parked site). No deploy job
 
@@ -101,5 +100,5 @@ One engine runs any sector (cars now; later finance, AI and technology, and othe
 - Mishwar: 6x6 grid seeded by "<sector>:<slug>" (mishwar.py; same grid as the parked site's src/lib/mishwar.ts, checked by a test). The solution route is built first, then the start, the flag and 6 numbered checkpoints are placed on it. The kit shows the unsolved grid; the next week's kit shows it solved.
 - Commit messages: short imperative ("Add rank step").
 
-## Launch checklist (short)
-Sending domain verified in Brevo with SPF, DKIM and DMARC; a Brevo double opt-in signup form and list per sector and language; the Brevo template footer has the unsubscribe link and the sender's address; a privacy note on the signup form; review app bound to 127.0.0.1; weekly make backup; mail-tester score 9/10 or better.
+## Scope
+The project's job ends at the exported copy kit. Out of scope: sending, the Brevo account, forms and lists, the sending domain and its DNS (SPF, DKIM, DMARC), deliverability tests. Before a kit is ready to paste, see docs/generation-checklist.md (Phase 6).
