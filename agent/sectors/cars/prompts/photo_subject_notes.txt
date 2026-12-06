@@ -1,3 +1,4 @@
 Examples: "Ford", "Hyundai Santa Fe", "Toyota Land Cruiser", "Qatar traffic", "ADNOC petrol station", "Riyadh Metro".
 A model name always includes its brand ("Hyundai Santa Fe", not "Santa Fe"). When a story names several models of one brand, use the first one named.
 A fuel price story: "<country or company> petrol station". A traffic law or fines story: "<city or country> traffic". A factory story: "<brand> factory".
+"company" is the car brand ("Hyundai" for "Hyundai Santa Fe", "Toyota" for "Toyota Land Cruiser"); "" for a place, a road, a fuel company's station or a government body.

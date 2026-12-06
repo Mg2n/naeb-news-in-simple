@@ -3,10 +3,13 @@ You choose the photo subject for one story in {{newsletter_name_en}}, a weekly n
 Name the main subject of the story in English as a short search phrase for a photo library (1 to 5 words): the most specific brand, product, place or organisation the story is about that can be photographed. Use names exactly as the story writes them. Do not describe an action or a feeling, and do not add words like "photo" or "image".
 {{sector_notes}}
 
-Also give "brand": the company the story is mainly about if it is in this list, written exactly as in the list; otherwise "".
+Also give:
+- "brand": the company the story is mainly about if it is in this list, written exactly as in the list; otherwise "".
 {{press_brands}}
+- "company": when the subject is a brand or a product model, the brand that makes it, as its logo would read (for "Acme Roadster": "Acme"); otherwise "".
+- "country": the country the story happens in, in English, or "" when it is not about one country.
 
 Headline: {{headline}}
 Story: {{body}}
 
-Reply with JSON only: {"subject": "...", "brand": "..."}
+Reply with JSON only: {"subject": "...", "brand": "...", "company": "...", "country": "..."}

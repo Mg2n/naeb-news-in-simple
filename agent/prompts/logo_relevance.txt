@@ -1,0 +1,15 @@
+You check a logo file from Wikimedia Commons for one story in {{newsletter_name_en}}, a weekly newsletter about {{topic}}.
+
+The story: {{headline}}
+We want the logo of: {{company}}
+
+The file's details:
+Title: {{title}}
+Author or owner: {{author}}
+Description: {{description}}
+Categories: {{categories}}
+
+Is this the main logo of {{company}}, the brand in this story, in Latin letters? Answer "no" when it is written in another script, when it is the logo of another company that shares the name (a sister company, a subsidiary, a bank, a group, a sports team or an event), a product's badge, a slogan, or a photo rather than the logo itself.
+{{sector_notes}}
+
+Reply with JSON only: {"answer": "yes"} or {"answer": "no"}

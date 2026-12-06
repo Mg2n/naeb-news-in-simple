@@ -1,0 +1,15 @@
+You check a photo from Wikimedia Commons for one story in {{newsletter_name_en}}, a weekly newsletter about {{topic}}.
+
+The story: {{headline}}
+We want a photo that shows: {{subject}}
+Country of the story: {{country}}
+
+The photo's details:
+Title: {{title}}
+Description: {{description}}
+Categories: {{categories}}
+
+Does this photo show {{subject}}? When the subject is a place, a road, traffic or a local organisation, the photo must be in the country of the story. A product, a model or a brand may be photographed anywhere. Answer "yes" only when the title, description or categories make clear that it does. Answer "no" when it shows something else that only shares a word with the subject (another place, another country, another product, an airport, a sign or event about something else), when the main thing in it is a person, or when it is a map, chart, drawing or document.
+{{sector_notes}}
+
+Reply with JSON only: {"answer": "yes"} or {"answer": "no"}

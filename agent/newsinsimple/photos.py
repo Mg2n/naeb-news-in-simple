@@ -5,7 +5,9 @@
 
 For each story the model names its main subject in English (prompts/photo_subject.txt), then:
   a) Wikimedia Commons (free API, no key): only CC0, public domain, CC BY or CC BY-SA files,
-     at least 1200 px wide and landscape; real photos (JPEG) first.
+     at least 1200 px wide and landscape; real photos (JPEG) first. Before a file is saved the
+     model reads its title, description and categories and says whether it shows the subject
+     (prompts/photo_relevance.txt); the no's are dropped.
   b) the brand's official press site from the sector pack's press_sites.yaml, when Commons
      gave fewer than 3: the image a press release page shows (editorial use, "Photo: <brand>").
 The photo of the news article itself is never used: nothing is taken from the story's own
@@ -15,6 +17,11 @@ Up to 3 candidates per story are saved in data/<sector>/output/<slug>/photos/: <
 photos.json (subject, candidates with source URL, author, licence and credit lines in Arabic
 and English, and the chosen one). The first candidate is chosen by default; the review app can
 pick another or "no photo". The cards use the chosen photo (cards.py); with none, the plain card.
+
+When the subject is a brand or a model, the brand's logo from Commons is offered as one extra
+candidate (<n>_logo.png): an SVG or PNG whose title names the brand, in a "logos" category,
+public domain (PD textlogo; a trademark note is fine), CC0, CC BY or CC BY-SA, checked by the
+model (prompts/logo_relevance.txt). Commons renders SVGs as PNG. It makes a logo card.
 """
 
 from __future__ import annotations
@@ -50,17 +57,40 @@ COMMONS_API = "https://commons.wikimedia.org/w/api.php"
 USER_AGENT = "NewsInSimple/0.1 (weekly newsletter; photo search for reusable images)"
 BROWSER_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko)"
 PRESS_PAGES = 4  # release pages read per press site
+MAX_CHECKS = 10  # Commons files the model checks per story before giving up
+LOGO_CHECKS = 8
+LOGO_WIDTH = 1000  # logos are rendered and stored this wide
+LOGO_MIN_WIDTH = 300  # a bitmap logo narrower than this is too blurry for a card
 SUBJECT_SCHEMA = {
     "type": "object",
-    "properties": {"subject": {"type": "string"}, "brand": {"type": "string"}},
-    "required": ["subject", "brand"],
+    "properties": {
+        "subject": {"type": "string"},
+        "brand": {"type": "string"},
+        "company": {"type": "string"},
+        "country": {"type": "string"},
+    },
+    "required": ["subject", "brand", "company", "country"],
+}
+ANSWER_SCHEMA = {
+    "type": "object",
+    "properties": {"answer": {"type": "string", "enum": ["yes", "no"]}},
+    "required": ["answer"],
 }
 
 # Commons licence codes we accept (extmetadata "License"): CC0, public domain, CC BY, CC BY-SA.
 FREE_LICENCE = re.compile(r"^(cc0|pd\b.*|public ?domain|cc-by(-sa)?-\d.*)$", re.I)
 COMMONS_WORDS = {"ar": "عبر ويكيميديا كومنز", "en": "via Wikimedia Commons"}
 PHOTO_WORD = {"ar": "صورة", "en": "Photo"}
+LOGO_WORD = {"ar": "شعار", "en": "Logo"}
 PUBLIC_DOMAIN = {"ar": "ملكية عامة", "en": "public domain"}
+
+
+@dataclass(frozen=True)
+class Subject:
+    subject: str  # the photo search phrase
+    brand: str = ""  # a press_sites.yaml brand, or ""
+    company: str = ""  # the brand behind a brand or model subject (for its logo), or ""
+    country: str = ""
 
 
 @dataclass
@@ -76,6 +106,8 @@ class Candidate:
     credit_en: str
     width: int
     height: int
+    kind: str = "photo"  # "photo" or "logo"
+    title: str = ""
 
 
 @dataclass(frozen=True)
@@ -129,8 +161,11 @@ def chosen(out_dir: Path, story: dict[str, Any]) -> tuple[Path, dict[str, str]] 
 # ---------- credits ----------
 
 
-def credit_lines(origin: str, author: str, licence: str, brand_ar: str = "") -> dict[str, str]:
+def credit_lines(
+    origin: str, author: str, licence: str, brand_ar: str = "", kind: str = "photo"
+) -> dict[str, str]:
     """Ready-to-print credit lines in both languages."""
+    word = LOGO_WORD if kind == "logo" else PHOTO_WORD
     if origin == "press":
         return {
             "ar": f"{PHOTO_WORD['ar']}: {brand_ar or author}",
@@ -141,17 +176,15 @@ def credit_lines(origin: str, author: str, licence: str, brand_ar: str = "") -> 
     for lang, sep in (("ar", "، "), ("en", ", ")):
         lic = PUBLIC_DOMAIN[lang] if public else licence
         who = f"{author}{sep}" if author else ""
-        out[lang] = f"{PHOTO_WORD[lang]}: {who}{lic}{sep}{COMMONS_WORDS[lang]}"
+        out[lang] = f"{word[lang]}: {who}{lic}{sep}{COMMONS_WORDS[lang]}"
     return out
 
 
 # ---------- the subject ----------
 
 
-def ask_subject(
-    llm: LLM, sector: Sector, story_en: dict[str, Any], brands: list[str]
-) -> tuple[str, str]:
-    """(subject, brand) for one story, brand "" when it is not a press-site brand."""
+def ask_subject(llm: LLM, sector: Sector, story_en: dict[str, Any], brands: list[str]) -> Subject:
+    """The photo subject of one story; brand "" when it is not a press-site brand."""
     template = load_prompt("photo_subject.txt", sector)
     prompt = render(
         template,
@@ -160,14 +193,36 @@ def ask_subject(
         press_brands=", ".join(brands) or "(none)",
     )
 
-    def validate(d: dict[str, Any]) -> tuple[str, str]:
+    def validate(d: dict[str, Any]) -> Subject:
         subject = " ".join(str(d["subject"]).split())
         if not 1 <= len(subject.split()) <= 6:
             raise InvalidReply(f"subject must be 1 to 6 words: {subject!r}")
         brand = str(d.get("brand") or "").strip()
-        return subject, brand if brand in brands else ""
+        company = " ".join(str(d.get("company") or "").split())
+        if len(company.split()) > 4:
+            company = ""
+        country = " ".join(str(d.get("country") or "").split())
+        return Subject(subject, brand if brand in brands else "", company, country)
 
     return ask_json(llm, prompt, SUBJECT_SCHEMA, validate)
+
+
+def shows_subject(
+    llm: LLM, sector: Sector, prompt_name: str, headline: str, subj: Subject, item: dict[str, Any]
+) -> bool:
+    """The model's yes/no: does this Commons file show the subject (or is it the logo)?"""
+    prompt = render(
+        load_prompt(prompt_name, sector),
+        headline=headline,
+        subject=subj.subject,
+        company=subj.company,
+        country=subj.country or "(none)",
+        title=item["title"],
+        author=item.get("author") or "(none)",
+        description=item["description"] or "(none)",
+        categories=item["categories"] or "(none)",
+    )
+    return ask_json(llm, prompt, ANSWER_SCHEMA, lambda d: d["answer"] == "yes")
 
 
 # ---------- downloading ----------
@@ -184,10 +239,9 @@ def same_site(a: str, b: str) -> bool:
     return bool(ha and hb) and (ha == hb or ha.endswith("." + hb) or hb.endswith("." + ha))
 
 
-def download(
-    client: httpx.Client, url: str, path: Path, headers: dict[str, str] | None = None
-) -> tuple[int, int]:
-    """Fetch an image, check it is landscape and wide enough, save it as JPEG."""
+def fetch_image(
+    client: httpx.Client, url: str, headers: dict[str, str] | None = None
+) -> Image.Image:
     r = client.get(url, follow_redirects=True, timeout=30, headers=headers)
     r.raise_for_status()
     try:
@@ -195,6 +249,27 @@ def download(
         img.load()
     except OSError as e:
         raise PhotoError(f"not an image: {url}") from e
+    return img
+
+
+def download_logo(client: httpx.Client, url: str, path: Path) -> tuple[int, int]:
+    """Fetch a logo (Commons renders SVGs as PNG), keep its transparency, save it as PNG."""
+    img = fetch_image(client, url).convert("RGBA")
+    w, h = img.size
+    if w < LOGO_MIN_WIDTH:
+        raise PhotoError(f"logo {w}x{h} is too small: {url}")
+    if w > LOGO_WIDTH:
+        img = img.resize((LOGO_WIDTH, max(1, round(h * LOGO_WIDTH / w))), Image.Resampling.LANCZOS)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    img.save(path, "PNG", optimize=True)
+    return img.size
+
+
+def download(
+    client: httpx.Client, url: str, path: Path, headers: dict[str, str] | None = None
+) -> tuple[int, int]:
+    """Fetch an image, check it is landscape and wide enough, save it as JPEG."""
+    img = fetch_image(client, url, headers)
     w, h = img.size
     if w < MIN_WIDTH or w <= h:
         raise PhotoError(f"{w}x{h} is too small or not landscape: {url}")
@@ -249,40 +324,106 @@ def mentions_all(subject: str, text: str) -> bool:
     return True
 
 
-def commons_licence(meta: dict[str, Any]) -> tuple[str, str] | None:
-    """(licence name, licence URL) when the file's licence is one we accept, else None."""
+def commons_licence(meta: dict[str, Any], logo: bool = False) -> tuple[str, str] | None:
+    """(licence name, licence URL) when the file's licence is one we accept, else None.
+    Any extra restriction rules a photo out; a logo may carry a trademark note only."""
     code = _plain(meta.get("License", {}).get("value", ""))
     short = _plain(meta.get("LicenseShortName", {}).get("value", ""))
     if re.search(r"\b(nc|nd)\b|non-?commercial|no ?deriv", f"{code} {short}", re.I):
         return None
     if not (FREE_LICENCE.match(code) or FREE_LICENCE.match(short)):
         return None
-    if _plain(meta.get("Restrictions", {}).get("value", "")):
-        return None  # trademark or other restrictions on top of the licence
+    restrictions = {
+        r.strip().lower()
+        for r in _plain(meta.get("Restrictions", {}).get("value", "")).split("|")
+        if r.strip()
+    }
+    if restrictions - ({"trademarked"} if logo else set()):
+        return None  # restrictions on top of the licence
     return short or code, _plain(meta.get("LicenseUrl", {}).get("value", ""))
+
+
+def _commons_item(page: dict[str, Any], lic: tuple[str, str], author: str) -> dict[str, Any]:
+    info = (page.get("imageinfo") or [{}])[0]
+    meta = info.get("extmetadata", {})
+    return {
+        "source_url": info.get("descriptionurl", ""),
+        "image_url": info.get("thumburl") or info.get("url", ""),
+        "author": author,
+        "licence": lic[0],
+        "licence_url": lic[1],
+        "title": page.get("title", "").removeprefix("File:"),
+        "description": _plain(meta.get("ImageDescription", {}).get("value", ""))[:500],
+        "categories": ", ".join(_plain(meta.get("Categories", {}).get("value", "")).split("|"))[
+            :500
+        ],
+    }
+
+
+def _commons_pages(client: httpx.Client, search: str, limit: int, width: int) -> list[dict]:
+    params = {
+        "action": "query",
+        "format": "json",
+        "formatversion": "2",
+        "generator": "search",
+        "gsrsearch": search,
+        "gsrnamespace": "6",
+        "gsrlimit": str(limit),
+        "prop": "imageinfo",
+        "iiprop": "url|size|mime|extmetadata",
+        "iiurlwidth": str(width),
+    }
+    r = client.get(COMMONS_API, params=params, timeout=30)
+    r.raise_for_status()
+    try:
+        pages = r.json().get("query", {}).get("pages", [])
+    except ValueError as e:  # Commons sometimes answers a busy client with an HTML page
+        raise httpx.DecodingError(f"Commons gave no JSON: {e}") from e
+    return sorted(pages, key=lambda p: p.get("index", 0))
+
+
+def _author(meta: dict[str, Any], lic: tuple[str, str]) -> str | None:
+    """The name to credit; None when a CC BY file has none (it needs one)."""
+    author = _plain(meta.get("Artist", {}).get("value", ""))[:60]
+    public = lic[0].lower() in {"cc0", "public domain"} or lic[0].lower().startswith("pd")
+    return author if author or public else None
+
+
+def commons_logos(client: httpx.Client, company: str, limit: int = 20) -> list[dict[str, Any]]:
+    """Logo files for a brand: an SVG or PNG titled with the brand and "logo", in a category
+    of logos, with a licence we accept. Best first: SVG, then Commons' own search order."""
+    found = []
+    for page in _commons_pages(
+        client, f'intitle:"{company}" intitle:logo filetype:drawing', limit, LOGO_WIDTH
+    ):
+        info = (page.get("imageinfo") or [{}])[0]
+        meta = info.get("extmetadata", {})
+        title = page.get("title", "").removeprefix("File:").rsplit(".", 1)[0]
+        categories = _plain(meta.get("Categories", {}).get("value", "")).split("|")
+        if info.get("mime") not in {"image/svg+xml", "image/png"} or not mentions_all(
+            company, title
+        ):
+            continue
+        if not any("logo" in c.lower() for c in categories):
+            continue
+        lic = commons_licence(meta, logo=True)
+        if not lic or (author := _author(meta, lic)) is None:
+            continue
+        if info.get("mime") == "image/png" and info.get("width", 0) < LOGO_MIN_WIDTH:
+            continue
+        item = _commons_item(page, lic, author)
+        item["rank"] = (info.get("mime") != "image/svg+xml", page.get("index", 0))
+        found.append(item)
+    return sorted(found, key=lambda f: f["rank"])
 
 
 def commons_search(client: httpx.Client, subject: str, limit: int = 30) -> list[dict[str, Any]]:
     """Commons files for a subject: free licence, >= MIN_WIDTH, landscape, and a title or one
     category naming every word of the subject. Best first: subject in the title, then JPEG
     photos, then search rank."""
-    params = {
-        "action": "query",
-        "format": "json",
-        "formatversion": "2",
-        "generator": "search",
-        "gsrsearch": f"{subject} filetype:bitmap filew:>{MIN_WIDTH - 1}",
-        "gsrnamespace": "6",
-        "gsrlimit": str(limit),
-        "prop": "imageinfo",
-        "iiprop": "url|size|mime|extmetadata",
-        "iiurlwidth": str(SAVE_WIDTH),
-    }
-    r = client.get(COMMONS_API, params=params, timeout=30)
-    r.raise_for_status()
-    pages = r.json().get("query", {}).get("pages", [])
+    search = f"{subject} filetype:bitmap filew:>{MIN_WIDTH - 1}"
     found = []
-    for page in sorted(pages, key=lambda p: p.get("index", 0)):
+    for page in _commons_pages(client, search, limit, SAVE_WIDTH):
         info = (page.get("imageinfo") or [{}])[0]
         meta = info.get("extmetadata", {})
         lic = commons_licence(meta)
@@ -298,20 +439,11 @@ def commons_search(client: httpx.Client, subject: str, limit: int = 30) -> list[
         if not any(mentions_all(subject, field) for field in [title, *categories]):
             continue
         in_title = mentions_all(subject, title)
-        author = _plain(meta.get("Artist", {}).get("value", ""))[:60]
-        public = lic[0].lower() in {"cc0", "public domain"} or lic[0].lower().startswith("pd")
-        if not author and not public:
+        if (author := _author(meta, lic)) is None:
             continue  # CC BY needs a name to credit
-        found.append(
-            {
-                "rank": (not in_title, info.get("mime") != "image/jpeg", page.get("index", 0)),
-                "source_url": info.get("descriptionurl", ""),
-                "image_url": info.get("thumburl") or info.get("url", ""),
-                "author": author,
-                "licence": lic[0],
-                "licence_url": lic[1],
-            }
-        )
+        item = _commons_item(page, lic, author)
+        item["rank"] = (not in_title, info.get("mime") != "image/jpeg", page.get("index", 0))
+        found.append(item)
     return sorted(found, key=lambda f: f["rank"])
 
 
@@ -402,23 +534,31 @@ def press_search(client: httpx.Client, site: PressSite, subject: str) -> list[di
 
 def find_candidates(
     client: httpx.Client,
-    subject: str,
-    brand: str,
+    llm: LLM,
+    sector: Sector,
+    headline: str,
+    subj: Subject,
     story_url: str,
     sites: list[PressSite],
     folder: Path,
     position: int,
 ) -> list[Candidate]:
-    """Up to MAX_CANDIDATES photos: Commons first, then the brand's press site."""
+    """Up to MAX_CANDIDATES photos (Commons first, each checked by the model, then the brand's
+    press site), plus the brand's logo as one extra candidate."""
     cands: list[Candidate] = []
 
-    def add(origin: str, item: dict[str, Any], author: str, licence: str, credits: dict) -> None:
-        urls = [item["image_url"], *item.get("alternates", [])]
-        if any(same_site(u, story_url) for u in [*urls, item["source_url"]]):
+    def from_news_site(item: dict[str, Any]) -> bool:
+        urls = [item["image_url"], *item.get("alternates", []), item["source_url"]]
+        if any(same_site(u, story_url) for u in urls):
             log.info("  skip (the news article's own site): %s", item["image_url"])
+            return True
+        return False
+
+    def add(origin: str, item: dict[str, Any], author: str, licence: str, credits: dict) -> None:
+        if from_news_site(item):
             return
         name = f"{position}_{len(cands) + 1}.jpg"
-        for url in urls:
+        for url in [item["image_url"], *item.get("alternates", [])]:
             try:
                 # Press image hosts want a browser and the release page they belong to.
                 headers = (
@@ -433,30 +573,76 @@ def find_candidates(
         else:
             return
         cands.append(
-            Candidate(name, origin, item["source_url"], url, author, licence,
-                      item.get("licence_url", ""), credits["ar"], credits["en"], w, h)
+            Candidate(file=name, origin=origin, source_url=item["source_url"], image_url=url,
+                      author=author, licence=licence, licence_url=item.get("licence_url", ""),
+                      credit_ar=credits["ar"], credit_en=credits["en"], width=w, height=h,
+                      title=item.get("title", ""))
         )  # fmt: skip
 
     try:
-        for item in commons_search(client, subject):
-            if len(cands) >= MAX_CANDIDATES:
+        checked = 0
+        for item in commons_search(client, subj.subject):
+            if len(cands) >= MAX_CANDIDATES or checked >= MAX_CHECKS:
                 break
+            checked += 1
+            if not shows_subject(llm, sector, "photo_relevance.txt", headline, subj, item):
+                log.info("  not about %r: %s", subj.subject, item["title"])
+                continue
             add("commons", item, item["author"], item["licence"],
                 credit_lines("commons", item["author"], item["licence"]))  # fmt: skip
     except httpx.HTTPError as e:
-        log.warning("Commons search failed for %r: %s", subject, e)
+        log.warning("Commons search failed for %r: %s", subj.subject, e)
 
-    site = find_press_site(sites, brand) if brand else None
+    site = find_press_site(sites, subj.brand) if subj.brand else None
     if site and len(cands) < MAX_CANDIDATES:
         try:
-            for item in press_search(client, site, subject):
+            for item in press_search(client, site, subj.subject):
                 if len(cands) >= MAX_CANDIDATES:
                     break
                 add("press", item, site.brand, "Press image (editorial use)",
                     credit_lines("press", site.brand, "", site.name_ar))  # fmt: skip
         except httpx.HTTPError as e:
             log.warning("Press site %s failed: %s", site.newsroom, e)
+
+    if subj.company:
+        logo = find_logo(client, llm, sector, headline, subj, folder, position)
+        if logo:
+            cands.append(logo)
     return cands
+
+
+def find_logo(
+    client: httpx.Client,
+    llm: LLM,
+    sector: Sector,
+    headline: str,
+    subj: Subject,
+    folder: Path,
+    position: int,
+) -> Candidate | None:
+    """The brand's logo from Commons, checked by the model, saved as <n>_logo.png."""
+    try:
+        items = commons_logos(client, subj.company)
+    except httpx.HTTPError as e:
+        log.warning("Commons logo search failed for %r: %s", subj.company, e)
+        return None
+    for item in items[:LOGO_CHECKS]:
+        if not shows_subject(llm, sector, "logo_relevance.txt", headline, subj, item):
+            log.info("  not the %s logo: %s", subj.company, item["title"])
+            continue
+        name = f"{position}_logo.png"
+        try:
+            w, h = download_logo(client, item["image_url"], folder / name)
+        except (httpx.HTTPError, PhotoError) as e:
+            log.info("  skip %s", e)
+            continue
+        credits = credit_lines("commons", item["author"], item["licence"], kind="logo")
+        return Candidate(file=name, origin="commons", source_url=item["source_url"],
+                         image_url=item["image_url"], author=item["author"],
+                         licence=item["licence"], licence_url=item["licence_url"],
+                         credit_ar=credits["ar"], credit_en=credits["en"], width=w, height=h,
+                         kind="logo", title=item["title"])  # fmt: skip
+    return None
 
 
 def run(
@@ -478,16 +664,20 @@ def run(
         n = int(story["position"])
         if only is not None and n != only:
             continue
-        for old in folder.glob(f"{n}_*.jpg"):
+        for old in [*folder.glob(f"{n}_*.jpg"), *folder.glob(f"{n}_logo.png")]:
             old.unlink()
-        subject, brand = ask_subject(llm, sector, story, brands)
-        site = find_press_site(sites, brand) if brand else None
-        log.info("Story %d: subject %r, brand %r", n, subject, site.brand if site else "")
-        cands = find_candidates(client, subject, site.brand if site else "", story["source_url"],
-                                sites, folder, n)  # fmt: skip
+        subj = ask_subject(llm, sector, story, brands)
+        site = find_press_site(sites, subj.brand) if subj.brand else None
+        subj = Subject(subj.subject, site.brand if site else "", subj.company, subj.country)
+        log.info("Story %d: subject %r, brand %r, company %r, country %r",
+                 n, subj.subject, subj.brand, subj.company, subj.country)  # fmt: skip
+        cands = find_candidates(client, llm, sector, story["headline"], subj,
+                                story["source_url"], sites, folder, n)  # fmt: skip
         data["stories"][str(n)] = {
-            "subject": subject,
-            "brand": site.brand if site else "",
+            "subject": subj.subject,
+            "brand": subj.brand,
+            "company": subj.company,
+            "country": subj.country,
             "story_url": story["source_url"],
             "candidates": [asdict(c) for c in cands],
             "chosen": 0 if cands else None,
@@ -523,7 +713,8 @@ def print_candidates(data: dict[str, Any]) -> None:
         for i, c in enumerate(entry["candidates"]):
             mark = "*" if entry["chosen"] == i else " "
             size = f"{c['width']}x{c['height']}"
-            print(f" {mark}{i + 1}. {c['file']}  {size}  {c['origin']}  {c['licence']}")
+            kind = " LOGO" if c.get("kind") == "logo" else ""
+            print(f" {mark}{i + 1}. {c['file']}  {size}  {c['origin']}{kind}  {c['licence']}")
             print(f"     {c['source_url']}")
             print(f"     {c['credit_en']}  |  {c['credit_ar']}")
 

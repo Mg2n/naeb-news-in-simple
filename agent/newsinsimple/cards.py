@@ -412,10 +412,12 @@ def render_card(
     brand: Brand,
     photo: Image.Image | None = None,
     credit: str = "",
+    logo: Image.Image | None = None,
 ):
     """One 1200x630 story card: topic, the key number very large, the source small.
     Without a key number: the topic label large with its icon. With a photo: the same over the
-    photo and a gradient, and the photo credit small at the bottom."""
+    photo and a gradient, and the photo credit small at the bottom. With a logo: the logo large
+    on a light panel on the end side, the label and number beside it, the credit at the foot."""
     w, h = CARD_SIZE
     margin = 72
     primary, sand, accent = brand.rgb("primary"), brand.rgb("background"), brand.rgb("accent")
@@ -438,6 +440,10 @@ def render_card(
     name_box = (margin, w - margin - d - 40) if rtl else (margin + d + 40, w - margin)
     draw_line(draw, name, font("semibold", 30), cy + 30, lang, name_box, sand, align="end")
 
+    full_box = box
+    if logo is not None:
+        box = _logo_panel(img, logo, lang, full_box, sand)
+
     if facts.number is not None:
         # Topic pill (icon + label) above the number, on the start side.
         label_font = font("semibold", 34)
@@ -451,7 +457,19 @@ def render_card(
         paste_icon(img, facts.icon, ix, py + (ph - icon) / 2, icon, white)
         tx = px + pad if rtl else px + pad + icon + 14
         draw.text((tx, py + ph / 2), label, font=label_font, fill=white, anchor="lm")
-        _draw_key_number(draw, facts.number, lang, box, 500, sand, mix(sand, primary, 0.15), accent)
+        baseline = 476 if logo is not None else 500  # room for the source under it
+        unit = mix(sand, primary, 0.15)
+        _draw_key_number(draw, facts.number, lang, box, baseline, sand, unit, accent)
+    elif logo is not None:
+        # The label large beside the logo, with its icon above it.
+        icon = 84
+        ix = box[1] - icon if rtl else box[0]
+        paste_icon(img, facts.icon, ix, 214, icon, accent)
+        f = fit(facts.label, "bold", range(96, 47, -4), box[1] - box[0], 2, lang)
+        y = 330
+        for line in f.lines:
+            draw_line(draw, line, f.font, y, lang, box, sand)
+            y += f.line_height
     else:
         # Label large with a big icon disc on the end side.
         disc = 220
@@ -467,6 +485,15 @@ def render_card(
             y += f.line_height
 
     src = f"{SOURCE_LABEL[lang]}: {source}"
+    if logo is not None:
+        # Source and logo credit, small, under the panel; the lane strip at the edge.
+        box = full_box
+        draw_line(draw, src, font("regular", 26), 522, lang, box, mix(sand, primary, 0.15))
+        f = fit(credit, "regular", range(21, 15, -1), box[1] - box[0], 1, lang)
+        line = f.lines[0] if f.lines else ""
+        draw_line(draw, line, f.font, 562, lang, box, mix(sand, primary, 0.3))
+        _lane_strip(draw, brand)
+        return img
     if photo is not None:
         # Source and photo credit, small, at the foot (the strip would hide the photo).
         draw_line(draw, src, font("regular", 26), 538, lang, box, sand)
@@ -477,11 +504,42 @@ def render_card(
         return img
     # Source, small, above a lane-marking strip at the bottom edge.
     draw_line(draw, src, font("regular", 28), 548, lang, box, mix(sand, primary, 0.25))
+    _lane_strip(draw, brand)
+    return img
+
+
+def _lane_strip(draw: ImageDraw.ImageDraw, brand: Brand) -> None:
+    """A lane-marking strip along the bottom edge."""
+    w, h = CARD_SIZE
     strip = 14
     draw.rectangle((0, h - strip, w, h), fill=brand.rgb("text"))
     for x in range(20, w, 90):
-        draw.rectangle((x, h - strip + 5, x + 50, h - 5), fill=sand)
-    return img
+        draw.rectangle((x, h - strip + 5, x + 50, h - 5), fill=brand.rgb("background"))
+
+
+LOGO_PANEL = (470, 290)  # width, height of the light panel behind a logo
+LOGO_PANEL_TOP = 196
+
+
+def _logo_panel(
+    img: Image.Image, logo: Image.Image, lang: str, box: tuple[int, int], light: Color
+) -> tuple[int, int]:
+    """Draw the logo, as large as fits, on a light panel on the end side (left in Arabic, right
+    in English). Returns the text box left beside it."""
+    pw, ph = LOGO_PANEL
+    px = box[0] if lang == "ar" else box[1] - pw
+    py = LOGO_PANEL_TOP
+    ImageDraw.Draw(img).rounded_rectangle((px, py, px + pw, py + ph), radius=28, fill=light)
+    pad = 44
+    mark = logo.convert("RGBA")
+    scale = min((pw - 2 * pad) / mark.width, (ph - 2 * pad) / mark.height)
+    mark = mark.resize(
+        (max(1, round(mark.width * scale)), max(1, round(mark.height * scale))),
+        Image.Resampling.LANCZOS,
+    )
+    img.paste(mark, (px + (pw - mark.width) // 2, py + (ph - mark.height) // 2), mark)
+    gap = 48
+    return (box[0] + pw + gap, box[1]) if lang == "ar" else (box[0], box[1] - pw - gap)
 
 
 def png_bytes(img: Image.Image, max_bytes: int) -> bytes:
@@ -631,7 +689,14 @@ def build_images(
         for story in edition["stories"]:
             n = int(story["position"])
             pick = photos.chosen(out_dir, story)
-            if pick:
+            if pick and pick[1].get("kind") == "logo":
+                path, cand = pick
+                with Image.open(path) as logo:
+                    img = render_card(facts[(n, lang)], story["source_name"], n, name, lang,
+                                      brand, credit=cand[f"credit_{lang}"], logo=logo)  # fmt: skip
+                written.append(save_png(img, card_path(out_dir, n, lang), CARD_MAX_BYTES))
+                card_path(out_dir, n, lang, True).unlink(missing_ok=True)
+            elif pick:
                 path, cand = pick
                 with Image.open(path) as photo:
                     img = render_card(facts[(n, lang)], story["source_name"], n, name, lang,

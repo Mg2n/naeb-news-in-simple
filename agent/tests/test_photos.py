@@ -51,15 +51,50 @@ def commons_page(title: str, licence: str = "cc-by-sa-4.0", short: str = "CC BY-
     }
 
 
-def client_for(pages: list[dict], extra: dict[str, httpx.Response] | None = None) -> httpx.Client:
-    """A fake web: the Commons API answers with `pages`, every other URL with a JPEG unless
-    `extra` says otherwise."""
+def png_logo(w: int = 1000, h: int = 200) -> bytes:
+    buf = io.BytesIO()
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    img.paste((20, 60, 140, 255), (100, 50, 900, 150))
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def logo_page(title: str, **kw):
+    kw.setdefault("categories", "SVG text logos|Acme logos")
+    page = commons_page(
+        title,
+        "pd",
+        "Public domain",
+        restrictions=kw.pop("restrictions", "trademarked"),
+        artist=kw.pop("artist", "Acme Motor Company"),
+        width=512,
+        height=120,
+        mime=kw.pop("mime", "image/svg+xml"),
+        image=f"https://upload.example/logo/{title.replace(' ', '_')}.png",
+        **kw,
+    )
+    page["title"] = page["title"].removesuffix(".jpg") + ".svg"
+    return page
+
+
+def client_for(
+    pages: list[dict],
+    extra: dict[str, httpx.Response] | None = None,
+    logos: list[dict] | None = None,
+) -> httpx.Client:
+    """A fake web: the Commons API answers a logo search with `logos` and any other search
+    with `pages`; every other URL gives a JPEG (a PNG under /logo/) unless `extra` says
+    otherwise."""
     extra = extra or {}
 
     def handle(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         if url.startswith(photos.COMMONS_API):
-            return httpx.Response(200, json={"query": {"pages": pages}})
+            logo_search = "intitle:logo" in request.url.params.get("gsrsearch", "")
+            found = (logos or []) if logo_search else pages
+            return httpx.Response(200, json={"query": {"pages": found}})
+        if "/logo/" in url:
+            return httpx.Response(200, content=png_logo())
         for prefix, response in extra.items():
             if url.startswith(prefix):
                 return response
@@ -69,13 +104,33 @@ def client_for(pages: list[dict], extra: dict[str, httpx.Response] | None = None
 
 
 class FakeLLM:
-    def __init__(self, replies: list[dict[str, str]]) -> None:
-        self.replies = replies
+    """Answers subject prompts from `subjects` in turn, and relevance prompts "yes" unless the
+    file's title contains one of the `reject` words."""
+
+    def __init__(self, subjects: list[dict[str, str]] = (), reject: tuple[str, ...] = ()) -> None:
+        self.subjects = list(subjects)
+        self.reject = reject
         self.prompts: list[str] = []
+        self.checked: list[str] = []
 
     def generate_json(self, prompt: str, schema: dict[str, Any]) -> str:
         self.prompts.append(prompt)
-        return json.dumps(self.replies[len(self.prompts) - 1])
+        if "answer" in schema["properties"]:
+            title = next(x for x in prompt.splitlines() if x.startswith("Title: "))[7:]
+            self.checked.append(title)
+            no = any(word in title for word in self.reject)
+            return json.dumps({"answer": "no" if no else "yes"})
+        reply = {"brand": "", "company": "", "country": "", **self.subjects.pop(0)}
+        return json.dumps(reply)
+
+
+def find(
+    cars: Sector, client: httpx.Client, folder: Path, n: int = 1, llm=None, sites=(), **subject: str
+) -> list[photos.Candidate]:
+    subj = photos.Subject(**{"subject": "Doha traffic", **subject})
+    return photos.find_candidates(
+        client, llm or FakeLLM(), cars, "A headline", subj, NEWS_URL, list(sites), folder, n
+    )
 
 
 # ---------- licences, matching, credits ----------
@@ -142,24 +197,24 @@ def test_credit_lines() -> None:
 # ---------- finding candidates ----------
 
 
-def test_never_the_news_articles_own_site(tmp_path: Path) -> None:
+def test_never_the_news_articles_own_site(cars: Sector, tmp_path: Path) -> None:
     pages = [
         commons_page("Doha traffic one", image="https://cdn.news.example/photo.jpg", index=1),
         commons_page("Doha traffic two", index=2),
     ]
-    cands = photos.find_candidates(client_for(pages), "Doha traffic", "", NEWS_URL, [], tmp_path, 2)
+    cands = find(cars, client_for(pages), tmp_path, 2)
     assert [c.image_url for c in cands] == ["https://upload.example/Doha_traffic_two.jpg"]
     assert cands[0].file == "2_1.jpg" and (tmp_path / "2_1.jpg").exists()
 
 
-def test_small_or_portrait_downloads_are_skipped(tmp_path: Path) -> None:
+def test_small_or_portrait_downloads_are_skipped(cars: Sector, tmp_path: Path) -> None:
     pages = [commons_page("Doha traffic", index=1)]
     small = httpx.Response(200, content=jpeg(800, 500))
     client = client_for(pages, {"https://upload.example/": small})
-    assert photos.find_candidates(client, "Doha traffic", "", NEWS_URL, [], tmp_path, 1) == []
+    assert find(cars, client, tmp_path) == []
 
 
-def test_press_site_fills_up_when_commons_is_short(tmp_path: Path) -> None:
+def test_press_site_fills_up_when_commons_is_short(cars: Sector, tmp_path: Path) -> None:
     site = photos.PressSite("Acme", "أكمي", "https://press.acme.example/",
                             "https://press.acme.example/?s={query}")  # fmt: skip
     search = httpx.Response(
@@ -174,7 +229,7 @@ def test_press_site_fills_up_when_commons_is_short(tmp_path: Path) -> None:
         [commons_page("Acme Roadster red", index=1)],
         {"https://press.acme.example/?s=": search, "https://press.acme.example/releases/": release},
     )
-    cands = photos.find_candidates(client, "Acme Roadster", "Acme", NEWS_URL, [site], tmp_path, 3)
+    cands = find(cars, client, tmp_path, 3, sites=[site], subject="Acme Roadster", brand="Acme")
     assert [c.origin for c in cands] == ["commons", "press"]
     press = cands[1]
     assert press.source_url == "https://press.acme.example/releases/acme-roadster-2027-launch"
@@ -187,7 +242,7 @@ def test_full_size_tries_the_original_upload_first() -> None:
     assert photos.full_size("https://cdn.example/a.jpg") == ["https://cdn.example/a.jpg"]
 
 
-def test_press_falls_back_to_the_resized_copy(tmp_path: Path) -> None:
+def test_press_falls_back_to_the_resized_copy(cars: Sector, tmp_path: Path) -> None:
     site = photos.PressSite("Acme", "أكمي", "https://press.acme.example/")
     home = httpx.Response(200, text='<a href="/news/acme-roadster-is-here">Acme Roadster</a>')
     release = httpx.Response(
@@ -201,7 +256,7 @@ def test_press_falls_back_to_the_resized_copy(tmp_path: Path) -> None:
             "https://img.acme.example/r.jpg": httpx.Response(404),
         },
     )
-    cands = photos.find_candidates(client, "Acme Roadster", "Acme", NEWS_URL, [site], tmp_path, 1)
+    cands = find(cars, client, tmp_path, sites=[site], subject="Acme Roadster", brand="Acme")
     assert [c.image_url for c in cands] == ["https://img.acme.example/r-1600x900.jpg"]
 
 
@@ -248,7 +303,7 @@ def test_run_saves_candidates_and_picks_the_first(cars: Sector) -> None:
 
 def test_chosen_is_ignored_when_the_story_changed(cars: Sector) -> None:
     out, c = draft(cars)
-    llm = FakeLLM([{"subject": "Doha traffic", "brand": ""}])
+    llm = FakeLLM([{"subject": "Doha traffic"}])
     photos.run(cars, out, c, llm=llm, client=client_for([commons_page("Doha traffic")]), only=1)
     story = c["en"]["stories"][0]
     assert photos.chosen(out, story) is not None
@@ -261,7 +316,7 @@ def test_chosen_is_ignored_when_the_story_changed(cars: Sector) -> None:
 
 def test_photo_card_replaces_the_plain_card(cars: Sector) -> None:
     out, c = draft(cars)
-    llm = FakeLLM([{"subject": "Doha traffic", "brand": ""}])
+    llm = FakeLLM([{"subject": "Doha traffic"}])
     photos.run(cars, out, c, llm=llm, client=client_for([commons_page("Doha traffic")]), only=1)
     brand = load_brand(cars.pack_dir)
     build_images(c, cars.pack_dir, brand, out)
@@ -286,3 +341,111 @@ def test_photo_card_replaces_the_plain_card(cars: Sector) -> None:
     build_images(c, cars.pack_dir, brand, out)
     assert existing_card(out, 1, "en").suffix == ".png"
     assert not card_path(out, 1, "en", photo=True).exists()
+
+
+# ---------- relevance check ----------
+
+
+def test_the_model_drops_photos_that_do_not_show_the_subject(cars: Sector, tmp_path: Path) -> None:
+    pages = [
+        commons_page("Doha traffic control tower Vienna", index=1,
+                     description="Pier Ost, Vienna International Airport",
+                     categories="Qatar Airways aircraft at Vienna International Airport"),
+        commons_page("Doha traffic jam", index=2),
+    ]  # fmt: skip
+    llm = FakeLLM(reject=("Vienna",))
+    cands = find(cars, client_for(pages), tmp_path, llm=llm, country="Qatar")
+    assert [c.title for c in cands] == ["Doha_traffic_jam.jpg"]
+    assert cands[0].file == "1_1.jpg"  # numbered by what was kept
+    prompt = llm.prompts[0]
+    assert "Pier Ost, Vienna International Airport" in prompt  # description
+    assert "Qatar Airways aircraft at Vienna" in prompt  # categories
+    assert "Country of the story: Qatar" in prompt
+
+
+def test_relevance_checks_are_capped(cars: Sector, tmp_path: Path) -> None:
+    pages = [commons_page(f"Doha traffic no {i}", index=i) for i in range(20)]
+    llm = FakeLLM(reject=("Doha",))
+    assert find(cars, client_for(pages), tmp_path, llm=llm) == []
+    assert len(llm.checked) == photos.MAX_CHECKS
+
+
+# ---------- logos ----------
+
+
+def test_logo_licence_allows_a_trademark_note_only() -> None:
+    meta = {"License": {"value": "pd"}, "LicenseShortName": {"value": "Public domain"},
+            "Restrictions": {"value": "trademarked"}}  # fmt: skip
+    assert photos.commons_licence(meta) is None  # not for a photo
+    assert photos.commons_licence(meta, logo=True) == ("Public domain", "")
+    meta["Restrictions"] = {"value": "trademarked|personality"}
+    assert photos.commons_licence(meta, logo=True) is None
+
+
+def test_commons_logos_filters_and_ranks() -> None:
+    logos = [
+        logo_page("Acme Bank logo", index=1),
+        logo_page("Acme logo png", mime="image/png", index=2),
+        logo_page("Acme logo", index=3),
+        logo_page("Acme logo plain", categories="Acme", index=4),  # no logos category
+        logo_page("Other logo", index=5),  # does not name the brand
+        logo_page("Acme logo gfdl", index=6),
+    ]  # fmt: skip
+    gfdl = logos[-1]["imageinfo"][0]["extmetadata"]
+    gfdl["License"] = gfdl["LicenseShortName"] = {"value": "GFDL"}
+    found = photos.commons_logos(client_for([], logos=logos), "Acme")
+    assert [f["title"] for f in found] == [
+        "Acme_Bank_logo.svg",
+        "Acme_logo.svg",
+        "Acme_logo_png.svg",
+    ]
+
+
+def test_brand_logo_is_an_extra_candidate(cars: Sector, tmp_path: Path) -> None:
+    pages = [commons_page(f"Acme Roadster {i}", index=i) for i in range(4)]
+    logos = [logo_page("Acme Bank logo", index=1), logo_page("Acme logo", index=2)]
+    llm = FakeLLM(reject=("Bank",))
+    client = client_for(pages, logos=logos)
+    cands = find(cars, client, tmp_path, 3, llm=llm, subject="Acme Roadster", company="Acme")
+    assert [c.kind for c in cands] == ["photo", "photo", "photo", "logo"]
+    logo = cands[-1]
+    assert logo.file == "3_logo.png" and logo.title == "Acme_logo.svg"
+    assert logo.credit_en == "Logo: Acme Motor Company, public domain, via Wikimedia Commons"
+    assert logo.credit_ar == "شعار: Acme Motor Company، ملكية عامة، عبر ويكيميديا كومنز"
+    with Image.open(tmp_path / "3_logo.png") as img:
+        assert img.format == "PNG" and img.mode == "RGBA" and img.width == 1000
+    assert any("We want the logo of: Acme" in p for p in llm.prompts)
+
+
+def test_no_logo_search_without_a_company(cars: Sector, tmp_path: Path) -> None:
+    llm = FakeLLM()
+    cands = find(cars, client_for([], logos=[logo_page("Doha logo")]), tmp_path, llm=llm)
+    assert cands == [] and llm.checked == []
+
+
+def test_logo_card(cars: Sector) -> None:
+    out, c = draft(cars)
+    c["en"]["stories"][0]["topic_type"] = "recall"
+    llm = FakeLLM([{"subject": "Acme Roadster", "company": "Acme"}])
+    client = client_for([commons_page("Acme Roadster")], logos=[logo_page("Acme logo")])
+    photos.run(cars, out, c, llm=llm, client=client, only=1)
+    data = photos.load_photos(out)
+    entry = data["stories"]["1"]
+    assert entry["company"] == "Acme" and [x["kind"] for x in entry["candidates"]] == [
+        "photo",
+        "logo",
+    ]
+    entry["chosen"] = 1
+    photos.save_photos(out, data)
+    brand = load_brand(cars.pack_dir)
+    build_images(c, cars.pack_dir, brand, out)
+    for lang in ("ar", "en"):
+        card = existing_card(out, 1, lang)
+        assert card.suffix == ".png" and not card_path(out, 1, lang, photo=True).exists()
+        with Image.open(card) as img:
+            rgb = img.convert("RGB")
+            # The light panel is on the end side: right in English, left in Arabic.
+            x = 1128 - 30 if lang == "en" else 72 + 30
+            assert rgb.getpixel((x, 220)) == brand.rgb("background")
+    md = (kit.build_kit(cars, out, c) / "en" / "kit.md").read_text("utf-8")
+    assert "Logo: Acme Motor Company, public domain, via Wikimedia Commons" in md
