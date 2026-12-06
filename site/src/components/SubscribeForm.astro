@@ -1,0 +1,188 @@
+---
+// Signup box: email, newsletter language (ar / en / both) and sector. With one sector, or on a
+// sector's own pages, the sector is a hidden field; otherwise the reader picks one.
+import { t } from "../lib/i18n";
+import { SECTORS, type Lang, type Sector } from "../lib/sectors";
+
+interface Props {
+  lang: Lang;
+  sector?: Sector;
+  source?: string;
+}
+const { lang, sector, source = "site" } = Astro.props;
+const ui = t(lang);
+const fixed = sector ?? (SECTORS.length === 1 ? SECTORS[0] : undefined);
+// Cloudflare's always-pass test key when PUBLIC_TURNSTILE_SITE_KEY is not set (local dev).
+const siteKey = import.meta.env.PUBLIC_TURNSTILE_SITE_KEY || "1x00000000000000000000AA";
+const messages = { sent: ui.sent, email: ui.errEmail, captcha: ui.errCaptcha, rate: ui.errRate, server: ui.errServer };
+---
+
+<section class="sheet subscribe" aria-labelledby={`sub-${source}`}>
+  <h2 id={`sub-${source}`}>{ui.subscribeTitle}</h2>
+  <p class="muted">{ui.subscribeLead}</p>
+  <form class="sub-form" method="post" action="/api/subscribe" data-messages={JSON.stringify(messages)} data-sending={ui.sending}>
+    <label>
+      <span>{ui.email}</span>
+      <input type="email" name="email" required autocomplete="email" inputmode="email" dir="ltr" placeholder={ui.emailPlaceholder} />
+    </label>
+    {
+      fixed ? (
+        <input type="hidden" name="sector" value={fixed.id} />
+      ) : (
+        <label>
+          <span>{ui.sector}</span>
+          <select name="sector" required>
+            {SECTORS.map((s) => (
+              <option value={s.id}>
+                {s.name[lang]} · {s.newsletter[lang]}
+              </option>
+            ))}
+          </select>
+        </label>
+      )
+    }
+    <fieldset>
+      <legend>{ui.language}</legend>
+      <label class="pill"><input type="radio" name="lang" value="ar" checked={lang === "ar"} /> {ui.langAr}</label>
+      <label class="pill"><input type="radio" name="lang" value="en" checked={lang === "en"} /> {ui.langEn}</label>
+      <label class="pill"><input type="radio" name="lang" value="both" /> {ui.langBoth}</label>
+    </fieldset>
+    <input type="hidden" name="source" value={source} />
+    <div class="cf-turnstile" data-sitekey={siteKey} data-language={lang} data-size="flexible"></div>
+    <button class="btn" type="submit">{ui.subscribe}</button>
+    <p class="status" role="status" aria-live="polite"></p>
+    <p class="muted small">{ui.privacyNote} <a href={`/${lang}/privacy`}>{ui.privacy}</a></p>
+  </form>
+</section>
+
+<script is:inline src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+
+<script>
+  type Messages = Record<"sent" | "email" | "captcha" | "rate" | "server", string>;
+  declare const turnstile: { reset: (el?: Element) => void } | undefined;
+
+  for (const form of document.querySelectorAll<HTMLFormElement>(".sub-form")) {
+    const status = form.querySelector<HTMLElement>(".status")!;
+    const button = form.querySelector<HTMLButtonElement>("button[type=submit]")!;
+    const label = button.textContent;
+    const messages = JSON.parse(form.dataset.messages!) as Messages;
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      button.disabled = true;
+      button.textContent = form.dataset.sending ?? "…";
+      status.textContent = "";
+      status.className = "status";
+      try {
+        const res = await fetch(form.action, { method: "POST", body: new FormData(form), headers: { Accept: "application/json" } });
+        const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: keyof Messages };
+        if (data.ok) {
+          status.textContent = messages.sent;
+          status.classList.add("ok");
+          form.reset();
+        } else {
+          status.textContent = messages[data.error ?? "server"] ?? messages.server;
+          status.classList.add("err");
+        }
+      } catch {
+        status.textContent = messages.server;
+        status.classList.add("err");
+      } finally {
+        button.disabled = false;
+        button.textContent = label;
+        if (typeof turnstile !== "undefined") turnstile.reset(form.querySelector(".cf-turnstile") ?? undefined);
+      }
+    });
+  }
+</script>
+
+<style>
+  .subscribe {
+    border-top: 5px solid var(--accent);
+  }
+  form {
+    display: grid;
+    gap: 0.9rem;
+  }
+  label > span,
+  legend {
+    display: block;
+    font-weight: 600;
+    margin-bottom: 0.25rem;
+  }
+  input[type="email"],
+  select {
+    width: 100%;
+    font: inherit;
+    padding: 0.65rem 0.8rem;
+    border: 2px solid var(--line);
+    border-radius: 10px;
+    background: #fff;
+    color: var(--ink);
+  }
+  input[type="email"]:focus,
+  select:focus {
+    border-color: var(--primary);
+    outline: none;
+  }
+  input[type="email"]::placeholder {
+    text-align: start;
+  }
+  :global([dir="rtl"]) input[type="email"] {
+    text-align: right;
+  }
+  fieldset {
+    border: 0;
+    padding: 0;
+    margin: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  legend {
+    width: 100%;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.3rem 0.85rem;
+    border: 2px solid var(--line);
+    border-radius: 999px;
+    cursor: pointer;
+  }
+  .pill:has(input:checked) {
+    border-color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 8%, #fff);
+  }
+  .pill input {
+    accent-color: var(--primary);
+    margin: 0;
+  }
+  .btn {
+    justify-self: start;
+    font-size: 1.05rem;
+  }
+  /* Turnstile's widget is 65px tall. Reserve exactly that before it loads (no layout jump) and
+     drop the inline line box under its iframe, which otherwise adds about 10px of empty space. */
+  .cf-turnstile {
+    min-height: 65px;
+    line-height: 0;
+  }
+  .status:empty {
+    display: none;
+  }
+  .status {
+    margin: 0;
+    font-weight: 600;
+  }
+  .status.ok {
+    color: var(--primary);
+  }
+  .status.err {
+    color: #b3261e;
+  }
+  .small {
+    font-size: 0.85rem;
+    margin: 0;
+  }
+</style>

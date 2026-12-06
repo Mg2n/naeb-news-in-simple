@@ -4,7 +4,9 @@
 
 Reads data/<sector>/output/<slug>/content.json (default: the latest draft), draws the cards,
 meme and logo (cards.py), then renders agent/templates/email_<lang>.html.j2 into
-email_ar.html and email_en.html. Images use absolute URLs under SITE_URL/issues/<slug>/;
+email_ar.html and email_en.html. Links follow the site's sector paths: images under
+SITE_URL/issues/<sector>/<slug>/, the web version at SITE_URL/<lang>/<sector>/issues/<slug>, the
+puzzle at SITE_URL/<lang>/<sector>/mishwar/<slug>, and the font from SITE_URL/fonts/.
 {{unsubscribe_url}} is left in place for the sender to fill per subscriber.
 
 Also writes preview_<lang>.html, the same email with local image paths, for make preview.
@@ -32,6 +34,12 @@ TEMPLATES_DIR = REPO_ROOT / "agent" / "templates"
 MAX_EMAIL_BYTES = 100 * 1024
 PLACEHOLDER_SITE = "https://SITE_URL.invalid"  # used when SITE_URL is empty; never send it
 UNSUBSCRIBE_TOKEN = "{{unsubscribe_url}}"
+# IBM Plex Sans Arabic as WOFF2, served by the site (site/public/fonts/).
+FONT_FACES = {
+    400: "IBMPlexSansArabic-Regular.woff2",
+    600: "IBMPlexSansArabic-SemiBold.woff2",
+    700: "IBMPlexSansArabic-Bold.woff2",
+}
 
 
 class BuildError(RuntimeError):
@@ -87,8 +95,23 @@ def environment() -> Environment:
     return env
 
 
+def image_base(site_url: str, sector_id: str, slug: str) -> str:
+    """Where an issue's images are published: SITE_URL/issues/<sector>/<slug>."""
+    return f"{site_url}/issues/{sector_id}/{slug}"
+
+
+def page_url(site_url: str, lang: str, sector_id: str, page: str, slug: str) -> str:
+    """SITE_URL/<lang>/<sector>/<page>/<slug>, page being issues or mishwar."""
+    return f"{site_url}/{lang}/{sector_id}/{page}/{slug}"
+
+
 def context(
-    content: dict[str, Any], lang: str, brand: Brand, site_url: str, image_base: str
+    content: dict[str, Any],
+    lang: str,
+    brand: Brand,
+    site_url: str,
+    image_base: str,
+    sector_id: str,
 ) -> dict[str, Any]:
     """Template values for one language. image_base is where the issue's images live."""
     slug = content["slug"]
@@ -117,9 +140,12 @@ def context(
             "name": brand.puzzle_text("name", lang),
             "teaser": brand.puzzle_text("teaser", lang),
             "button": brand.puzzle_text("button", lang),
-            "url": f"{site_url}/{lang}/mishwar/{slug}",
+            "url": page_url(site_url, lang, sector_id, "mishwar", slug),
         },
-        "web_url": f"{site_url}/{lang}/issues/{slug}",
+        "web_url": page_url(site_url, lang, sector_id, "issues", slug),
+        "font_faces": [
+            {"weight": w, "url": f"{site_url}/fonts/{name}"} for w, name in FONT_FACES.items()
+        ],
         "unsubscribe_url": UNSUBSCRIBE_TOKEN,
         "c": {
             "primary": brand.primary,
@@ -178,14 +204,14 @@ def build(sector: Sector, out_dir: Path, content: dict[str, Any], site_url: str)
     brand = load_brand(sector.pack_dir)
     written = build_images(content, sector.pack_dir, brand, out_dir)
     env = environment()
-    base = f"{site_url}/issues/{content['slug']}"
+    base = image_base(site_url, sector.id, content["slug"])
     problems: list[str] = []
     for lang in LANGS:
-        html = render_email(env, context(content, lang, brand, site_url, base))
+        html = render_email(env, context(content, lang, brand, site_url, base, sector.id))
         problems += email_problems(html, lang)
         path = out_dir / f"email_{lang}.html"
         path.write_text(html, encoding="utf-8")
-        preview = render_email(env, context(content, lang, brand, site_url, "."))
+        preview = render_email(env, context(content, lang, brand, site_url, ".", sector.id))
         (out_dir / f"preview_{lang}.html").write_text(preview, encoding="utf-8")
         written += [path, out_dir / f"preview_{lang}.html"]
     if problems:

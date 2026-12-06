@@ -1,0 +1,115 @@
+---
+// One issue in full, laid out like the email: intro, the 3 stories with their cards, the meme
+// and the Mishwar box. Content for the "after-first-story" slot goes between stories 1 and 2.
+import { longDate, t } from "../lib/i18n";
+import { puzzleUrl, type Issue } from "../lib/issues";
+import type { Lang, Sector } from "../lib/sectors";
+
+interface Props {
+  issue: Issue;
+  lang: Lang;
+  sector: Sector;
+  headingLevel?: 1 | 2;
+}
+const { issue, lang, sector, headingLevel = 2 } = Astro.props;
+const ui = t(lang);
+const d = issue.data;
+const H = headingLevel === 1 ? "h1" : "h2";
+---
+
+<article class="issue">
+  <header class="sheet head">
+    <p class="meta">{ui.issue} <span dir="ltr">#{d.number}</span> · <time datetime={d.slug}>{longDate(d.slug, lang)}</time></p>
+    <H class="title">{d.title}</H>
+    <p class="intro">{d.intro}</p>
+  </header>
+
+  {
+    d.stories.map((s, i) => (
+      <>
+      <section class="sheet story">
+        <a href={s.source_url} rel="noopener" target="_blank">
+          <img src={s.image} alt={s.card_alt} width="1200" height="630" loading={i === 0 ? "eager" : "lazy"} />
+        </a>
+        <h3>
+          <span class="n">{i + 1}.</span> {s.headline}
+        </h3>
+        <p>{s.body}</p>
+        <p class="source muted">
+          {ui.source}:{" "}
+          <a href={s.source_url} rel="noopener" target="_blank">
+            {s.source_name}
+          </a>
+        </p>
+      </section>
+      {i === 0 && <slot name="after-first-story" />}
+      </>
+    ))
+  }
+
+  <section class="sheet">
+    <h3>{ui.memeTitle}</h3>
+    <img src={d.meme.image} alt={d.meme.alt} width="1200" height="800" loading="lazy" />
+  </section>
+
+  <section class="puzzle">
+    <p class="pname">{sector.puzzle.name[lang]}</p>
+    <p>{sector.puzzle.teaser[lang]}</p>
+    <a class="btn" href={puzzleUrl(lang, sector.id, d.slug)}>{sector.puzzle.button[lang]}</a>
+  </section>
+</article>
+
+<style>
+  .head {
+    border-top: 5px solid var(--primary);
+  }
+  .meta {
+    margin: 0;
+    color: var(--muted);
+    font-size: 0.9rem;
+  }
+  .title {
+    font-size: 1.5rem;
+    margin: 0.2rem 0 0.5rem;
+  }
+  .intro {
+    font-size: 1.1rem;
+    margin: 0;
+  }
+  .story img,
+  section img {
+    border-radius: 10px;
+  }
+  .story h3 {
+    font-size: 1.25rem;
+    margin: 1rem 0 0.4rem;
+  }
+  .n {
+    color: var(--accent);
+  }
+  .story p {
+    margin: 0 0 0.5rem;
+  }
+  .source {
+    font-size: 0.92rem;
+  }
+  .source a {
+    font-weight: 600;
+  }
+  .puzzle {
+    background: var(--primary);
+    color: var(--sand);
+    border-radius: var(--radius);
+    padding: 1.5rem 1.25rem;
+    text-align: center;
+    margin: 1rem 0;
+  }
+  .puzzle p {
+    margin: 0 0 1rem;
+  }
+  .pname {
+    font-size: 1.5rem;
+    font-weight: 700;
+    margin-bottom: 0.25rem !important;
+  }
+</style>

@@ -34,6 +34,7 @@ test: ## Lint and test the agent, type-check the site
 	$(AGENT) ruff check .
 	$(AGENT) ruff format --check .
 	$(AGENT) pytest -q
+	cd site && npm test
 	cd site && npx astro check
 
 lint: ## Auto-fix and format agent code
@@ -87,8 +88,9 @@ send: ## Send an approved issue: SLUG=YYYY-MM-DD [TEST=1]
 backup: ## Copy the sector's pipeline.db to data/backups/ (D1 export comes in Phase 6)
 	@$(AGENT) python -m newsinsimple.db --backup $(SECTOR_ARG)
 
-site-dev: ## Run the website locally
-	cd site && npm run dev
+site-dev: ## Build and run the website and API locally with wrangler at http://127.0.0.1:8787
+	@test -f site/.dev.vars || cp site/.dev.vars.example site/.dev.vars
+	cd site && npm run db:migrate:local && npx astro build && npx wrangler dev --ip 127.0.0.1 --port 8787
 
 site-deploy: ## Build and deploy the website to Cloudflare
 	cd site && npm run deploy

@@ -8,11 +8,16 @@
     "build": "astro build",
     "preview": "astro preview",
     "check": "astro check",
-    "deploy": "astro build && wrangler deploy"
+    "test": "node --test 'src/**/*.test.ts'",
+    "sectors": "node scripts/sectors.mjs",
+    "db:migrate:local": "wrangler d1 migrations apply news-in-simple --local",
+    "db:migrate:remote": "wrangler d1 migrations apply news-in-simple --remote",
+    "deploy": "astro build && wrangler d1 migrations apply news-in-simple --remote && wrangler deploy"
   },
   "dependencies": {
     "@astrojs/cloudflare": "^14.4.10",
-    "astro": "^7.4.14"
+    "astro": "^7.4.14",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.12",

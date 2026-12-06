@@ -1,0 +1,36 @@
+---
+// /<lang>/<sector>/issues: every issue, newest first.
+import IssueCard from "../../../../components/IssueCard.astro";
+import Base from "../../../../layouts/Base.astro";
+import { t } from "../../../../lib/i18n";
+import { getIssues } from "../../../../lib/issues";
+import { LANGS, SECTORS, type Lang, type Sector } from "../../../../lib/sectors";
+
+export function getStaticPaths() {
+  return LANGS.flatMap((lang) => SECTORS.map((sector) => ({ params: { lang, sector: sector.id }, props: { sector } })));
+}
+
+const lang = Astro.params.lang as Lang;
+const { sector } = Astro.props as { sector: Sector };
+const ui = t(lang);
+const issues = await getIssues(sector.id, lang);
+---
+
+<Base lang={lang} title={`${ui.archive} · ${sector.newsletter[lang]}`} description={ui.tagline} sector={sector}>
+  <h1 class="title">{ui.archive}: {sector.name[lang]}</h1>
+  {issues.length === 0 && <p class="sheet">{ui.noIssues}</p>}
+  {
+    issues.map((issue) => (
+      <div class="sheet">
+        <IssueCard issue={issue} lang={lang} sectorId={sector.id} />
+      </div>
+    ))
+  }
+</Base>
+
+<style>
+  .title {
+    margin-top: 1.5rem;
+    color: var(--primary);
+  }
+</style>

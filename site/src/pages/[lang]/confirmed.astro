@@ -1,0 +1,52 @@
+---
+// Where /api/confirm sends the reader. ?status=invalid shows the bad-link message.
+import Base from "../../layouts/Base.astro";
+import { t } from "../../lib/i18n";
+import { LANGS, SECTORS, type Lang } from "../../lib/sectors";
+
+export function getStaticPaths() {
+  return LANGS.map((lang) => ({ params: { lang } }));
+}
+const lang = Astro.params.lang as Lang;
+const ui = t(lang);
+const names = Object.fromEntries(SECTORS.map((s) => [s.id, s.newsletter[lang] + " · " + s.name[lang]]));
+---
+
+<Base lang={lang} title={ui.confirmedTitle} description={ui.confirmedBody}>
+  <section class="sheet done" data-names={JSON.stringify(names)}>
+    <div class="ok">
+      <h1>{ui.confirmedTitle}</h1>
+      <p class="sector-name muted"></p>
+      <p>{ui.confirmedBody}</p>
+    </div>
+    <div class="bad" hidden>
+      <p>{ui.confirmedInvalid}</p>
+    </div>
+    <a class="btn" href={`/${lang}`}>{ui.backHome}</a>
+  </section>
+</Base>
+
+<script>
+  const box = document.querySelector<HTMLElement>(".done")!;
+  const q = new URLSearchParams(location.search);
+  if (q.get("status") === "invalid") {
+    box.querySelector<HTMLElement>(".ok")!.hidden = true;
+    box.querySelector<HTMLElement>(".bad")!.hidden = false;
+  } else {
+    const names = JSON.parse(box.dataset.names!) as Record<string, string>;
+    box.querySelector(".sector-name")!.textContent = names[q.get("sector") ?? ""] ?? "";
+  }
+</script>
+
+<style>
+  .done {
+    margin-top: 2rem;
+    border-top: 5px solid var(--primary);
+  }
+  h1 {
+    color: var(--primary);
+  }
+  .sector-name:empty {
+    display: none;
+  }
+</style>

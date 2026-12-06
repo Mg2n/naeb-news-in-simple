@@ -1,0 +1,38 @@
+---
+// /<lang>/<sector>/issues/<slug>: one issue. Its Open Graph image is the first story's card.
+import IssueView from "../../../../components/IssueView.astro";
+import SubscribeForm from "../../../../components/SubscribeForm.astro";
+import Base from "../../../../layouts/Base.astro";
+import { issueKey, type Issue } from "../../../../lib/issues";
+import { getSector, type Lang, type Sector } from "../../../../lib/sectors";
+import { getCollection } from "astro:content";
+
+export async function getStaticPaths() {
+  const all = await getCollection("issues");
+  return all.flatMap((issue) => {
+    const { sector, lang, slug } = issueKey(issue);
+    const s = getSector(sector);
+    if (!s) throw new Error(`Issue ${issue.id}: no sector pack agent/sectors/${sector}/`);
+    if (issue.data.sector !== sector || issue.data.slug !== slug) {
+      throw new Error(`Issue ${issue.id}: frontmatter sector/slug must match its path`);
+    }
+    return [{ params: { lang, sector, slug }, props: { issue, sector: s } }];
+  });
+}
+
+const lang = Astro.params.lang as Lang;
+const { issue, sector } = Astro.props as { issue: Issue; sector: Sector };
+const d = issue.data;
+---
+
+<Base
+  lang={lang}
+  title={`${d.title} · ${sector.newsletter[lang]} #${d.number}`}
+  description={d.intro}
+  sector={sector}
+  ogImage={d.stories[0]?.image}
+  ogType="article"
+>
+  <IssueView issue={issue} lang={lang} sector={sector} headingLevel={1} />
+  <SubscribeForm lang={lang} sector={sector} source={`${sector.id}-issue`} />
+</Base>

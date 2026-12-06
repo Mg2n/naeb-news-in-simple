@@ -1,41 +1,121 @@
 ---
+import "../styles/global.css";
+import { t } from "../lib/i18n";
+import { brandStyle, DEFAULT_SECTOR, type Lang, type Sector } from "../lib/sectors";
+
 interface Props {
-  lang: "ar" | "en";
+  lang: Lang;
   title: string;
   description: string;
+  /** The page's sector: sets the brand colours and the header link. */
+  sector?: Sector;
+  /** Open Graph image, a site path such as /issues/cars/2026-12-06/cards/1_ar.png */
+  ogImage?: string;
+  ogType?: "website" | "article";
 }
-const { lang, title, description } = Astro.props;
-const dir = lang === "ar" ? "rtl" : "ltr";
-const other = lang === "ar" ? { href: "/en/", label: "English" } : { href: "/ar/", label: "العربية" };
+
+const { lang, title, description, sector, ogImage, ogType = "website" } = Astro.props;
+const ui = t(lang);
+const other: Lang = lang === "ar" ? "en" : "ar";
+const site = DEFAULT_SECTOR;
+const brand = sector ?? site;
+// Same page in the other language: swap the /ar or /en prefix.
+const rest = Astro.url.pathname.replace(/^\/(ar|en)(?=\/|$)/, "").replace(/\/$/, "");
+const altPath = (l: Lang) => `/${l}${rest}`;
+const canonical = new URL(altPath(lang), Astro.site);
+const ogUrl = ogImage ? new URL(ogImage, Astro.site).href : undefined;
+const homeHref = sector ? `/${lang}/${sector.id}` : `/${lang}`;
+const headerName = sector ? sector.newsletter[lang] : site.newsletter[lang];
+const analyticsToken = import.meta.env.PUBLIC_CF_ANALYTICS_TOKEN;
 ---
 
 <!doctype html>
-<html lang={lang} dir={dir}>
+<html lang={lang} dir={ui.dir}>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
     <meta name="description" content={description} />
-    <link rel="alternate" hreflang="ar" href={new URL("/ar/", Astro.site)} />
-    <link rel="alternate" hreflang="en" href={new URL("/en/", Astro.site)} />
-    <link rel="alternate" hreflang="x-default" href={new URL("/ar/", Astro.site)} />
+    <meta name="theme-color" content={brand.colors.primary} />
+    <link rel="canonical" href={canonical} />
+    <link rel="alternate" hreflang="ar" href={new URL(altPath("ar"), Astro.site)} />
+    <link rel="alternate" hreflang="en" href={new URL(altPath("en"), Astro.site)} />
+    <link rel="alternate" hreflang="x-default" href={new URL(altPath("ar"), Astro.site)} />
+    <link rel="preload" href="/fonts/IBMPlexSansArabic-Regular.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/IBMPlexSansArabic-Bold.woff2" as="font" type="font/woff2" crossorigin />
+    <meta property="og:site_name" content={site.newsletter[lang]} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:type" content={ogType} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:locale" content={lang === "ar" ? "ar_SA" : "en_US"} />
+    {ogUrl && <meta property="og:image" content={ogUrl} />}
+    {ogUrl && <meta property="og:image:width" content="1200" />}
+    {ogUrl && <meta property="og:image:height" content="630" />}
+    <meta name="twitter:card" content={ogUrl ? "summary_large_image" : "summary"} />
+    <link rel="sitemap" href="/sitemap.xml" />
+    {
+      analyticsToken && (
+        <script
+          is:inline
+          defer
+          src="https://static.cloudflareinsights.com/beacon.min.js"
+          data-cf-beacon={JSON.stringify({ token: analyticsToken })}
+        />
+      )
+    }
   </head>
-  <body>
-    <header>
-      <a href={other.href} lang={lang === "ar" ? "en" : "ar"}>{other.label}</a>
+  <body style={brandStyle(brand)}>
+    <header class="top">
+      <div class="wrap bar">
+        <a class="name" href={homeHref}>{headerName}</a>
+        <nav>
+          {sector && <a href={`/${lang}/${sector.id}/issues`}>{ui.archive}</a>}
+          <a href={altPath(other)} lang={other} hreflang={other}>{ui.otherLang}</a>
+        </nav>
+      </div>
     </header>
-    <main>
+    <main class="wrap">
       <slot />
     </main>
+    <footer class="wrap foot muted">
+      <a href={`/${lang}`}>{ui.home}</a>{" · "}<a href={`/${lang}/privacy`}>{ui.privacy}</a>{" · "}<span>{ui.madeBy}</span>
+    </footer>
   </body>
 </html>
 
 <style>
-  body {
-    font-family: system-ui, "Segoe UI", Tahoma, sans-serif;
-    max-width: 40rem;
-    margin: 0 auto;
-    padding: 1.5rem;
-    line-height: 1.7;
+  .top {
+    background: var(--primary);
+    color: var(--sand);
+  }
+  .bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    min-height: 3.5rem;
+  }
+  .name {
+    color: var(--sand);
+    font-weight: 700;
+    font-size: 1.2rem;
+    text-decoration: none;
+  }
+  nav {
+    display: flex;
+    gap: 1rem;
+  }
+  nav a {
+    color: var(--sand);
+    font-weight: 600;
+  }
+  .foot {
+    padding: 2rem 1rem 3rem;
+    font-size: 0.9rem;
+    text-align: center;
+  }
+  .foot a {
+    color: var(--muted);
   }
 </style>

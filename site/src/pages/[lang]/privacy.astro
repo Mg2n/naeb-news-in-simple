@@ -1,0 +1,62 @@
+---
+import Base from "../../layouts/Base.astro";
+import { t } from "../../lib/i18n";
+import { DEFAULT_SECTOR, LANGS, type Lang } from "../../lib/sectors";
+
+export function getStaticPaths() {
+  return LANGS.map((lang) => ({ params: { lang } }));
+}
+const lang = Astro.params.lang as Lang;
+const ui = t(lang);
+const name = DEFAULT_SECTOR.newsletter[lang];
+
+const text = {
+  ar: {
+    sections: [
+      ["ماذا نجمع", "بريدك الإلكتروني، ولغة النشرة التي اخترتها، والنشرات التي اشتركت فيها، ووقت الاشتراك والتأكيد والإلغاء، والصفحة التي اشتركت منها."],
+      ["لماذا", "فقط لإرسال النشرات التي طلبتها. لا نبيع بياناتك ولا نشاركها للإعلان."],
+      ["من يعالجها", "Cloudflare تستضيف الموقع وقاعدة المشتركين، وتتحقق من أن المشترك إنسان (Turnstile)، وتقيس الزيارات دون ملفات تعريف ارتباط (Web Analytics). Brevo ترسل رسائل البريد."],
+      ["التأكيد", "لا نرسل لك أي عدد قبل أن تضغط رابط التأكيد في بريدك."],
+      ["الإلغاء والحذف", "كل رسالة فيها رابط إلغاء بضغطة واحدة. لحذف بياناتك كلها، رد على أي رسالة منا واطلب ذلك."],
+    ],
+  },
+  en: {
+    sections: [
+      ["What we collect", "Your email address, the newsletter language you chose, the newsletters you subscribed to, when you subscribed, confirmed or unsubscribed, and the page you signed up on."],
+      ["Why", "Only to send you the newsletters you asked for. We never sell your data or share it for advertising."],
+      ["Who processes it", "Cloudflare hosts the site and the subscriber database, checks that signups are human (Turnstile) and counts visits without cookies (Web Analytics). Brevo delivers the emails."],
+      ["Confirmation", "We send no issue until you click the confirmation link in your inbox."],
+      ["Unsubscribe and deletion", "Every email has a one-click unsubscribe link. To delete all your data, reply to any of our emails and ask."],
+    ],
+  },
+}[lang];
+---
+
+<Base lang={lang} title={`${ui.privacy} · ${name}`} description={ui.privacyNote}>
+  <article class="sheet">
+    <h1>{ui.privacy}</h1>
+    <p class="muted">{name}</p>
+    {
+      text.sections.map(([h, p]) => (
+        <>
+          <h2>{h}</h2>
+          <p>{p}</p>
+        </>
+      ))
+    }
+  </article>
+</Base>
+
+<style>
+  article {
+    margin-top: 1.5rem;
+  }
+  h1 {
+    color: var(--primary);
+    margin-bottom: 0;
+  }
+  h2 {
+    font-size: 1.15rem;
+    margin-top: 1.25rem;
+  }
+</style>

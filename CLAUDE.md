@@ -22,7 +22,7 @@ A free weekly newsletter and website that explains the week's 3 most important c
 ## Stack
 - agent/: Python 3.12, uv, feedparser, trafilatura, httpx, Pillow, arabic-reshaper, python-bidi, Jinja2, FastAPI + HTMX (review app), SQLite at data/pipeline.db
 - Local AI: Ollama, model from OLLAMA_MODEL (default qwen3:14b); headline triage uses TRIAGE_MODEL (qwen3:8b, faster; empty means OLLAMA_MODEL). Every call sends "think": false
-- site/: Astro + TypeScript on Cloudflare Workers (static assets + API routes), Cloudflare D1 for subscribers, Turnstile on signup, Cloudflare Web Analytics
+- site/: Astro + TypeScript on Cloudflare Workers (static assets + API routes), Cloudflare D1 for subscribers and their per-sector subscriptions, self-hosted IBM Plex Sans Arabic (no Google Fonts), free *.workers.dev address until launch, Turnstile on signup, Cloudflare Web Analytics
 - Email: Brevo API (free plan: 300 emails a day, enforced by DAILY_CAP)
 - CI: GitHub Actions (ruff + pytest for agent, astro check + build for site, deploy on main)
 
@@ -33,10 +33,15 @@ A free weekly newsletter and website that explains the week's 3 most important c
 - agent/sectors/_template/: blank, commented pack copied by make new-sector; agent/sectors/default.txt: default sector id
 - agent/outlets.yaml: country of news outlets, and under domains: the display names (name_ar, name_en) of each outlet by web domain (shared by all sectors). Story source names come only from here; a missing domain fails the source check
 - agent/scripts/: test_sources.py (make sources), migrate_to_sectors.py (one-off move of pre-sector data)
-- agent/templates/: _email_base.html.j2 (shared layout), email_ar.html.j2, email_en.html.j2 (words only)
+- agent/templates/: _email_base.html.j2 (shared layout; @font-face loads SITE_URL/fonts/*.woff2 ahead of the stack 'IBM Plex Sans Arabic', Tahoma, Arial), email_ar.html.j2, email_en.html.j2 (words only)
 - agent/assets/fonts/: IBM Plex Sans Arabic (OFL), used for Arabic and English on cards and memes
-- site/src/content/issues/{ar,en}/<slug>.md and site/public/issues/<slug>/: published issues
-- site/migrations/: D1 SQL migrations
+- site/src/content/issues/<sector>/{ar,en}/<slug>.md and site/public/issues/<sector>/<slug>/: published issues; pages under /<lang>/<sector>/ (e.g. /ar/cars/issues/<slug>), /ar and /en list the sectors
+- site/scripts/sectors.mjs: builds src/generated/sectors.json (git-ignored) from agent/sectors/*/sector.yaml and brand.yaml (skips _template) on every astro command; the site never hard-codes a sector or newsletter name
+- site/src/pages/[lang]/: index (sector list + subscribe), subscribe, privacy, confirmed, unsubscribed; [sector]/index (latest issue + subscribe), [sector]/issues/ (archive, [slug]), [sector]/mishwar/[slug]. sitemap.xml.ts, robots.txt.ts
+- site/src/pages/api/: subscribe (POST), confirm (GET), unsubscribe (GET one click, POST RFC 8058), subscribers (GET, Bearer SUBSCRIBERS_API_TOKEN, ?sector= required). Code in site/src/lib/server/ (db.ts, email.ts, turnstile.ts, validate.ts)
+- site/src/lib/mishwar.ts: the puzzle generator and rules (seed "<sector>:<slug>", solution route first, then 6 checkpoints); tests in *.test.ts run with npm test (node --test)
+- site/public/fonts/: IBM Plex Sans Arabic WOFF2 (Regular, SemiBold, Bold) + OFL.txt, served with a 1-year immutable cache and CORS * (site/public/_headers)
+- site/migrations/: D1 SQL migrations. 0001: subscribers (id, email unique, created_at, signup_source) and subscriptions (id, subscriber_id, sector, lang ar/en/both, status pending/active/unsubscribed/bounced, confirm_token, unsub_token, created_at, confirmed_at, unsubscribed_at; unique (subscriber_id, sector)). One person, many sectors, each confirmed and unsubscribed on its own
 - data/ (git-ignored): <sector>/pipeline.db, <sector>/output/<slug>/, backups/
 
 ## Sectors
@@ -69,7 +74,8 @@ One engine runs any sector (cars now; later finance, AI and technology, and othe
 - make preview: build, then open preview_<lang>.html (same emails with local image paths) in the browser
 - make review: start the review app at http://127.0.0.1:8000
 - make send SLUG=YYYY-MM-DD (add TEST=1 to send only to TEST_RECIPIENTS)
-- make site-dev / make site-deploy
+- make site-dev: migrate local D1, build, run the site + API with wrangler at http://127.0.0.1:8787 (site/.dev.vars; empty BREVO_API_KEY prints confirmation emails to the terminal instead of sending)
+- make site-deploy: build, apply D1 migrations remotely, wrangler deploy. Until launch the site is on https://naeb-news-in-simple.<account>.workers.dev (no custom domain or routes); CI deploys on push to main once the SITE_URL repo variable is set
 - make backup: export D1 subscribers and copy the sector's pipeline.db
 
 ## Conventions

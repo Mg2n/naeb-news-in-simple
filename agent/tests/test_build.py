@@ -215,10 +215,15 @@ def test_build_writes_both_emails(cars: Sector, tmp_path: Path) -> None:
     ar = (out / "email_ar.html").read_text(encoding="utf-8")
     en = (out / "email_en.html").read_text(encoding="utf-8")
     assert '<html dir="rtl" lang="ar"' in ar and '<html dir="ltr" lang="en"' in en
-    assert "https://news.example/issues/2026-12-06/cards/1_ar.png" in ar
-    assert "https://news.example/issues/2026-12-06/meme_en.png" in en
-    assert "https://news.example/ar/mishwar/2026-12-06" in ar
-    assert "https://news.example/en/issues/2026-12-06" in en
+    # Sector paths on the site: images, web version and puzzle.
+    assert "https://news.example/issues/cars/2026-12-06/cards/1_ar.png" in ar
+    assert "https://news.example/issues/cars/2026-12-06/meme_en.png" in en
+    assert "https://news.example/issues/cars/2026-12-06/logo_ar.png" in ar
+    assert "https://news.example/ar/cars/mishwar/2026-12-06" in ar
+    assert "https://news.example/en/cars/mishwar/2026-12-06" in en
+    assert "https://news.example/ar/cars/issues/2026-12-06" in ar
+    assert "https://news.example/en/cars/issues/2026-12-06" in en
+    assert "/ar/mishwar/" not in ar and "news.example/issues/2026" not in en
     assert "{{unsubscribe_url}}" in ar and "{{unsubscribe_url}}" in en
     assert "المصدر" in ar and "Source" in en
     assert "?a=1&amp;b=2" in en  # source URL escaped
@@ -227,6 +232,18 @@ def test_build_writes_both_emails(cars: Sector, tmp_path: Path) -> None:
         assert email_problems((out / f"email_{lang}.html").read_text("utf-8"), lang) == []
         assert (out / "cards" / f"3_{lang}.png").stat().st_size <= CARD_MAX_BYTES
         assert (out / f"meme_{lang}.png").exists() and (out / f"logo_{lang}.png").exists()
+
+
+def test_emails_load_the_site_font_before_the_fallback_stack(cars: Sector, tmp_path: Path) -> None:
+    build(cars, tmp_path, content(), "https://news.example")
+    for lang in ("ar", "en"):
+        html = (tmp_path / f"email_{lang}.html").read_text("utf-8")
+        for weight, name in ((400, "Regular"), (600, "SemiBold"), (700, "Bold")):
+            url = f"https://news.example/fonts/IBMPlexSansArabic-{name}.woff2"
+            assert f"src:url('{url}') format('woff2')" in html and f"font-weight:{weight}" in html
+        assert html.index("@font-face") < html.index("Tahoma, Arial")
+        assert "font-display:swap" in html
+        assert "fonts.googleapis" not in html
 
 
 def test_build_rejects_html_tricks_in_text(cars: Sector, tmp_path: Path) -> None:

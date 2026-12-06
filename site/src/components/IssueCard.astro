@@ -1,0 +1,50 @@
+---
+// A short preview of an issue that links to it (home, sector home and archive).
+import { longDate, t } from "../lib/i18n";
+import { issueUrl, type Issue } from "../lib/issues";
+import type { Lang } from "../lib/sectors";
+
+interface Props {
+  issue: Issue;
+  lang: Lang;
+  sectorId: string;
+  showImage?: boolean;
+}
+const { issue, lang, sectorId, showImage = false } = Astro.props;
+const ui = t(lang);
+const d = issue.data;
+const href = issueUrl(lang, sectorId, d.slug);
+---
+
+<article class="issue-card">
+  {showImage && d.stories[0] && <a href={href}><img src={d.stories[0].image} alt={d.stories[0].card_alt} width="1200" height="630" loading="lazy" /></a>}
+  <p class="meta muted">{ui.issue} <span dir="ltr">#{d.number}</span> · <time datetime={d.slug}>{longDate(d.slug, lang)}</time></p>
+  <h3><a href={href}>{d.title}</a></h3>
+  <p>{d.intro}</p>
+  <a class="more" href={href}>{ui.readIssue} <span aria-hidden="true">{lang === "ar" ? "←" : "→"}</span></a>
+</article>
+
+<style>
+  .issue-card img {
+    border-radius: 10px;
+    margin-bottom: 0.75rem;
+  }
+  .meta {
+    margin: 0;
+    font-size: 0.9rem;
+  }
+  h3 {
+    font-size: 1.2rem;
+    margin: 0.2rem 0 0.4rem;
+  }
+  h3 a {
+    color: var(--ink);
+    text-decoration: none;
+  }
+  p {
+    margin: 0 0 0.5rem;
+  }
+  .more {
+    font-weight: 700;
+  }
+</style>

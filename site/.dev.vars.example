@@ -1,0 +1,7 @@
+# Local secrets for `wrangler dev`. Copy to .dev.vars (git-ignored).
+# Empty BREVO_API_KEY: confirmation emails are printed to the terminal, not sent.
+BREVO_API_KEY=
+# Cloudflare's always-pass Turnstile test secret (pairs with the test site key the form uses
+# when PUBLIC_TURNSTILE_SITE_KEY is not set).
+TURNSTILE_SECRET=1x0000000000000000000000000000000AA
+SUBSCRIBERS_API_TOKEN=local-dev-token

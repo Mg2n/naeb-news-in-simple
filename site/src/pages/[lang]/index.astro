@@ -1,0 +1,99 @@
+---
+// /ar and /en: the list of sector newsletters, each with its latest issue, and a subscribe box.
+import IssueCard from "../../components/IssueCard.astro";
+import SubscribeForm from "../../components/SubscribeForm.astro";
+import Base from "../../layouts/Base.astro";
+import { t } from "../../lib/i18n";
+import { getIssues } from "../../lib/issues";
+import { DEFAULT_SECTOR, LANGS, SECTORS, type Lang } from "../../lib/sectors";
+
+export function getStaticPaths() {
+  return LANGS.map((lang) => ({ params: { lang } }));
+}
+
+const lang = Astro.params.lang as Lang;
+const ui = t(lang);
+const sectors = await Promise.all(SECTORS.map(async (s) => ({ s, latest: (await getIssues(s.id, lang))[0] })));
+const siteName = DEFAULT_SECTOR.newsletter[lang];
+---
+
+<Base lang={lang} title={siteName} description={ui.tagline}>
+  <section class="hero">
+    <h1>{siteName}</h1>
+    <p>{ui.tagline}</p>
+  </section>
+
+  <h2 class="section-title">{ui.sectorsTitle}</h2>
+  {
+    sectors.map(({ s, latest }) => (
+      <section class="sheet sector" style={`--primary:${s.colors.primary};--accent:${s.colors.accent}`}>
+        <header>
+          <h3>
+            <a href={`/${lang}/${s.id}`}>{s.name[lang]}</a>
+          </h3>
+          <p class="muted">{s.newsletter[lang]}</p>
+        </header>
+        {latest ? (
+          <>
+            <p class="label">{ui.latestIssue}</p>
+            <IssueCard issue={latest} lang={lang} sectorId={s.id} showImage />
+          </>
+        ) : (
+          <p>{ui.noIssues}</p>
+        )}
+        <p class="links">
+          <a href={`/${lang}/${s.id}/issues`}>{ui.allIssues}</a>
+        </p>
+      </section>
+    ))
+  }
+
+  <SubscribeForm lang={lang} source="home" />
+</Base>
+
+<style>
+  .hero {
+    padding: 1.5rem 0 0.5rem;
+  }
+  .hero h1 {
+    font-size: 2rem;
+    color: var(--primary);
+    margin: 0;
+  }
+  .hero p {
+    font-size: 1.1rem;
+    margin: 0.25rem 0 0;
+  }
+  .section-title {
+    font-size: 1.1rem;
+    margin: 1.5rem 0 0;
+    color: var(--muted);
+  }
+  .sector header {
+    border-inline-start: 5px solid var(--primary);
+    padding-inline-start: 0.75rem;
+    margin-bottom: 1rem;
+  }
+  .sector h3 {
+    font-size: 1.4rem;
+    margin: 0;
+  }
+  .sector h3 a {
+    color: var(--primary);
+    text-decoration: none;
+  }
+  .sector header p {
+    margin: 0;
+  }
+  .label {
+    margin: 0 0 0.5rem;
+    font-weight: 700;
+    color: var(--accent);
+    font-size: 0.9rem;
+  }
+  .links {
+    margin: 0.75rem 0 0;
+    border-top: 1px solid var(--line);
+    padding-top: 0.75rem;
+  }
+</style>

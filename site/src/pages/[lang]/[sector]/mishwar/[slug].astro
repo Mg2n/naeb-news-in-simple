@@ -1,0 +1,394 @@
+---
+// /<lang>/<sector>/mishwar/<slug>: the week's route puzzle. The grid is generated at build time
+// from "<sector>:<slug>" (src/lib/mishwar.ts); only the car, flag and checkpoints reach the
+// page, never the solution.
+import Base from "../../../../layouts/Base.astro";
+import { t } from "../../../../lib/i18n";
+import { issueKey, issueUrl, type Issue } from "../../../../lib/issues";
+import { generate, publicPuzzle } from "../../../../lib/mishwar";
+import { getSector, type Lang, type Sector } from "../../../../lib/sectors";
+import { getCollection } from "astro:content";
+
+export async function getStaticPaths() {
+  const all = await getCollection("issues");
+  return all.flatMap((issue) => {
+    const { sector, lang, slug } = issueKey(issue);
+    const s = getSector(sector);
+    return s ? [{ params: { lang, sector, slug }, props: { issue, sector: s } }] : [];
+  });
+}
+
+const lang = Astro.params.lang as Lang;
+const { issue, sector } = Astro.props as { issue: Issue; sector: Sector };
+const ui = t(lang);
+const d = issue.data;
+const puzzle = publicPuzzle(generate(sector.id, d.slug));
+const name = sector.puzzle.name[lang];
+const cells = Array.from({ length: puzzle.size * puzzle.size }, (_, i) => i);
+const config = {
+  puzzle,
+  name,
+  number: d.number,
+  words: { copied: ui.copied, solved: ui.solved, cellsLeft: ui.cellsLeft },
+};
+---
+
+<Base lang={lang} title={`${name} #${d.number} · ${sector.newsletter[lang]}`} description={sector.puzzle.teaser[lang]} sector={sector} ogImage={d.stories[0]?.image}>
+  <section class="game" data-config={JSON.stringify(config)}>
+    <header class="head">
+      <h1>{name} <span class="num" dir="ltr">#{d.number}</span></h1>
+      <p class="how">{ui.puzzleHow}</p>
+    </header>
+
+    <div class="hud" aria-live="polite">
+      <span><span class="muted">{ui.time}</span> <strong class="timer" dir="ltr">0:00</strong></span>
+      <span class="left"></span>
+    </div>
+
+    <!-- The grid keeps left-to-right coordinates in both languages, so arrow keys match the screen. -->
+    <div class="board" dir="ltr" tabindex="0" role="application" aria-label={ui.puzzleHow} style={`--n:${puzzle.size}`}>
+      <svg class="route" viewBox={`0 0 ${puzzle.size} ${puzzle.size}`} aria-hidden="true">
+        <polyline class="road" points="" />
+        <polyline class="lane" points="" />
+      </svg>
+      {
+        cells.map((i) => {
+          const cp = puzzle.checkpoints.indexOf(i);
+          return (
+            <div class:list={["cell", { start: i === puzzle.start, end: i === puzzle.end, cp: cp !== -1 }]} data-cell={i}>
+              {i === puzzle.start && (
+                <svg class="icon" viewBox="0 0 24 24" role="img" aria-label="🚗">
+                  <path d="M5 11l1.6-4.2A2 2 0 0 1 8.5 5.5h7a2 2 0 0 1 1.9 1.3L19 11h.5A1.5 1.5 0 0 1 21 12.5V17h-2.2a2.3 2.3 0 0 1-4.6 0H9.8a2.3 2.3 0 0 1-4.6 0H3v-4.5A1.5 1.5 0 0 1 4.5 11z" fill="currentColor" />
+                  <path d="M7.2 11l1.1-3.3h7.4l1.1 3.3z" fill="#fff" opacity=".85" />
+                </svg>
+              )}
+              {i === puzzle.end && (
+                <svg class="icon" viewBox="0 0 24 24" role="img" aria-label="🏁">
+                  <path d="M6 3v18" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                  <path d="M7 4h11l-2.5 4L18 12H7z" fill="currentColor" />
+                </svg>
+              )}
+              {cp !== -1 && <span class="badge">{cp + 1}</span>}
+            </div>
+          );
+        })
+      }
+    </div>
+
+    <div class="controls">
+      <button class="btn secondary" type="button" data-act="undo">{ui.undo}</button>
+      <button class="btn secondary" type="button" data-act="reset">{ui.reset}</button>
+    </div>
+
+    <div class="win" hidden>
+      <p class="win-text"></p>
+      <button class="btn" type="button" data-act="share">{ui.share}</button>
+      <p class="share-note muted" aria-live="polite" dir="auto"></p>
+    </div>
+
+    <p class="back"><a href={issueUrl(lang, sector.id, d.slug)}>{ui.issue} <span dir="ltr">#{d.number}</span></a></p>
+  </section>
+</Base>
+
+<script>
+  import { canStep, formatTime, isSolved, shareText, type Cell, type Puzzle } from "../../../../lib/mishwar";
+
+  interface Config {
+    puzzle: Puzzle;
+    name: string;
+    number: number;
+    words: { copied: string; solved: string; cellsLeft: string };
+  }
+
+  const root = document.querySelector<HTMLElement>(".game")!;
+  const cfg = JSON.parse(root.dataset.config!) as Config;
+  const { puzzle } = cfg;
+  const n = puzzle.size;
+  const board = root.querySelector<HTMLElement>(".board")!;
+  const cellEls = [...board.querySelectorAll<HTMLElement>(".cell")];
+  const road = root.querySelector<SVGPolylineElement>(".road")!;
+  const lane = root.querySelector<SVGPolylineElement>(".lane")!;
+  const timerEl = root.querySelector<HTMLElement>(".timer")!;
+  const leftEl = root.querySelector<HTMLElement>(".left")!;
+  const win = root.querySelector<HTMLElement>(".win")!;
+
+  let path: Cell[] = [puzzle.start];
+  let startedAt = 0;
+  let elapsed = 0;
+  let done = false;
+  let dragging = false;
+  let tick = 0;
+
+  function seconds(): number {
+    return done ? elapsed : startedAt ? (Date.now() - startedAt) / 1000 : 0;
+  }
+
+  function render(): void {
+    const set = new Set(path);
+    const last = path[path.length - 1];
+    cellEls.forEach((el, i) => {
+      el.classList.toggle("on", set.has(i));
+      el.classList.toggle("head", i === last && !done);
+    });
+    const pts = path.map((c) => `${(c % n) + 0.5},${Math.floor(c / n) + 0.5}`).join(" ");
+    road.setAttribute("points", pts);
+    lane.setAttribute("points", pts);
+    leftEl.textContent = `${n * n - path.length} ${cfg.words.cellsLeft}`;
+    timerEl.textContent = formatTime(seconds());
+  }
+
+  function startTimer(): void {
+    if (startedAt || done) return;
+    startedAt = Date.now();
+    tick = window.setInterval(() => (timerEl.textContent = formatTime(seconds())), 250);
+  }
+
+  function finish(): void {
+    done = true;
+    elapsed = (Date.now() - startedAt) / 1000;
+    window.clearInterval(tick);
+    board.classList.add("solved");
+    win.hidden = false;
+    win.querySelector(".win-text")!.textContent = `${cfg.words.solved} ${formatTime(elapsed)}`;
+  }
+
+  /** Move the route's head to `cell`: forward, one step back, or nothing. */
+  function stepTo(cell: Cell): void {
+    if (done) return;
+    if (path.length > 1 && cell === path[path.length - 2]) {
+      path.pop();
+    } else if (canStep(puzzle, path, cell)) {
+      startTimer();
+      path.push(cell);
+      if (isSolved(puzzle, path)) finish();
+    } else {
+      return;
+    }
+    render();
+  }
+
+  function cellAt(x: number, y: number): Cell | null {
+    const r = board.getBoundingClientRect();
+    const col = Math.floor(((x - r.left) / r.width) * n);
+    const row = Math.floor(((y - r.top) / r.height) * n);
+    if (col < 0 || row < 0 || col >= n || row >= n) return null;
+    // Only count a square once the finger is well inside it, so diagonal drags don't skip.
+    const fx = ((x - r.left) / r.width) * n - col;
+    const fy = ((y - r.top) / r.height) * n - row;
+    if (fx < 0.15 || fx > 0.85 || fy < 0.15 || fy > 0.85) return null;
+    return row * n + col;
+  }
+
+  board.addEventListener("pointerdown", (e) => {
+    if (done) return;
+    const cell = cellAt(e.clientX, e.clientY);
+    if (cell === null) return;
+    const at = path.indexOf(cell);
+    if (at !== -1) {
+      path = path.slice(0, at + 1); // grab the route anywhere to rewind to that square
+      render();
+    } else {
+      stepTo(cell);
+    }
+    dragging = true;
+    board.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+  board.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    const cell = cellAt(e.clientX, e.clientY);
+    if (cell !== null && cell !== path[path.length - 1]) stepTo(cell);
+  });
+  const stop = () => (dragging = false);
+  board.addEventListener("pointerup", stop);
+  board.addEventListener("pointercancel", stop);
+
+  board.addEventListener("keydown", (e) => {
+    const last = path[path.length - 1]!;
+    const moves: Record<string, number> = { ArrowUp: -n, ArrowDown: n, ArrowLeft: -1, ArrowRight: 1 };
+    if (e.key in moves) {
+      const next = last + moves[e.key]!;
+      const sameRow = Math.floor(next / n) === Math.floor(last / n);
+      if (next >= 0 && next < n * n && (Math.abs(moves[e.key]!) === n || sameRow)) stepTo(next);
+      e.preventDefault();
+    } else if (e.key === "Backspace") {
+      undo();
+      e.preventDefault();
+    }
+  });
+
+  function undo(): void {
+    if (done || path.length < 2) return;
+    path.pop();
+    render();
+  }
+
+  function reset(): void {
+    path = [puzzle.start];
+    done = false;
+    startedAt = 0;
+    elapsed = 0;
+    window.clearInterval(tick);
+    board.classList.remove("solved");
+    win.hidden = true;
+    render();
+  }
+
+  async function share(): Promise<void> {
+    const text = shareText(cfg.name, cfg.number, elapsed);
+    const note = root.querySelector<HTMLElement>(".share-note")!;
+    try {
+      await navigator.clipboard.writeText(text);
+      note.textContent = `${cfg.words.copied}: ${text}`;
+    } catch {
+      note.textContent = text; // no clipboard access: show it to copy by hand
+    }
+  }
+
+  root.addEventListener("click", (e) => {
+    const act = (e.target as HTMLElement).closest<HTMLElement>("[data-act]")?.dataset.act;
+    if (act === "undo") undo();
+    else if (act === "reset") reset();
+    else if (act === "share") void share();
+  });
+
+  render();
+</script>
+
+<style>
+  .head {
+    padding-top: 1.25rem;
+  }
+  h1 {
+    color: var(--primary);
+    margin: 0;
+  }
+  .num {
+    color: var(--accent);
+  }
+  .how {
+    margin: 0.25rem 0 0.75rem;
+  }
+  .hud {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin-bottom: 0.5rem;
+    font-size: 1rem;
+  }
+  .timer {
+    font-size: 1.3rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .board {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(var(--n), 1fr);
+    gap: 4px;
+    padding: 6px;
+    background: #d9cdb8;
+    border-radius: var(--radius);
+    width: min(100%, 26rem);
+    aspect-ratio: 1;
+    margin: 0 auto;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: pointer;
+  }
+  .cell {
+    position: relative;
+    background: var(--sand);
+    border-radius: 8px;
+    display: grid;
+    place-items: center;
+    transition: background 0.12s;
+  }
+  .cell.on {
+    background: color-mix(in srgb, var(--primary) 18%, var(--sand));
+  }
+  .route {
+    position: absolute;
+    inset: 6px;
+    width: calc(100% - 12px);
+    height: calc(100% - 12px);
+    pointer-events: none;
+    z-index: 1;
+    overflow: visible;
+  }
+  .road,
+  .lane {
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .road {
+    stroke: #3b3a38;
+    stroke-width: 0.42;
+  }
+  .lane {
+    stroke: #fff;
+    stroke-width: 0.05;
+    stroke-dasharray: 0.16 0.14;
+  }
+  .icon,
+  .badge {
+    position: relative;
+    z-index: 2;
+  }
+  .icon {
+    width: 72%;
+    height: 72%;
+  }
+  .start .icon {
+    color: var(--accent);
+    filter: drop-shadow(0 1px 0 #fff);
+  }
+  .end .icon {
+    color: var(--primary);
+  }
+  .badge {
+    display: grid;
+    place-items: center;
+    width: 64%;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: #fff;
+    color: var(--ink);
+    border: 3px solid var(--accent);
+    font-weight: 700;
+    font-size: clamp(0.9rem, 4vw, 1.25rem);
+    line-height: 1;
+  }
+  .cell.head {
+    box-shadow: inset 0 0 0 3px var(--accent);
+  }
+  .board.solved {
+    background: var(--primary);
+  }
+  .controls {
+    display: flex;
+    justify-content: center;
+    gap: 0.75rem;
+    margin: 1rem 0;
+  }
+  .win {
+    text-align: center;
+    background: var(--primary);
+    color: var(--sand);
+    border-radius: var(--radius);
+    padding: 1.25rem;
+  }
+  .win-text {
+    font-size: 1.3rem;
+    font-weight: 700;
+    margin: 0 0 0.75rem;
+  }
+  .win .muted {
+    color: var(--sand);
+    margin: 0.5rem 0 0;
+  }
+  .back {
+    text-align: center;
+  }
+</style>

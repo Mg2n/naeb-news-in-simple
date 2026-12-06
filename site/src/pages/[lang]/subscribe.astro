@@ -1,0 +1,25 @@
+---
+import SubscribeForm from "../../components/SubscribeForm.astro";
+import Base from "../../layouts/Base.astro";
+import { t } from "../../lib/i18n";
+import { DEFAULT_SECTOR, LANGS, type Lang } from "../../lib/sectors";
+
+export function getStaticPaths() {
+  return LANGS.map((lang) => ({ params: { lang } }));
+}
+const lang = Astro.params.lang as Lang;
+const ui = t(lang);
+---
+
+<Base lang={lang} title={`${ui.subscribeTitle} · ${DEFAULT_SECTOR.newsletter[lang]}`} description={ui.tagline}>
+  <h1 class="title">{DEFAULT_SECTOR.newsletter[lang]}</h1>
+  <p>{ui.tagline}</p>
+  <SubscribeForm lang={lang} source="subscribe-page" />
+</Base>
+
+<style>
+  .title {
+    margin-top: 1.5rem;
+    color: var(--primary);
+  }
+</style>

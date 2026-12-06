@@ -1,0 +1,15 @@
+# Cloudflare static asset headers. The Astro adapter appends /_astro/* to this file at build.
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: DENY
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+
+# Fonts never change under the same name (rename the file if a font is updated).
+# Any origin may load them: the emails link them from SITE_URL/fonts/.
+/fonts/*
+  Cache-Control: public, max-age=31536000, immutable
+  Access-Control-Allow-Origin: *
+
+/issues/*
+  Cache-Control: public, max-age=86400

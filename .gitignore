@@ -4,6 +4,7 @@
 !.env.example
 site/.dev.vars
 site/.dev.vars.*
+!site/.dev.vars.example
 
 # Pipeline data (pipeline.db, output/, backups/)
 data/
@@ -26,3 +27,6 @@ site/.wrangler/
 .DS_Store
 .vscode/
 .idea/
+
+# Generated from agent/sectors/ on every astro command (site/scripts/sectors.mjs)
+site/src/generated/

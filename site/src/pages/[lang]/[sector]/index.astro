@@ -1,0 +1,80 @@
+---
+// /<lang>/<sector>: the sector's latest issue in full, with the subscribe box after its first
+// story. With no issues yet: "first issue coming soon" and the subscribe box.
+import IssueView from "../../../components/IssueView.astro";
+import SubscribeForm from "../../../components/SubscribeForm.astro";
+import Base from "../../../layouts/Base.astro";
+import { t } from "../../../lib/i18n";
+import { getIssues } from "../../../lib/issues";
+import { LANGS, SECTORS, type Lang, type Sector } from "../../../lib/sectors";
+
+export function getStaticPaths() {
+  return LANGS.flatMap((lang) => SECTORS.map((sector) => ({ params: { lang, sector: sector.id }, props: { sector } })));
+}
+
+const lang = Astro.params.lang as Lang;
+const { sector } = Astro.props as { sector: Sector };
+const ui = t(lang);
+const issues = await getIssues(sector.id, lang);
+const latest = issues[0];
+const title = `${sector.newsletter[lang]} · ${sector.name[lang]}`;
+---
+
+<Base lang={lang} title={title} description={ui.tagline} sector={sector} ogImage={latest?.data.stories[0]?.image}>
+  <section class="hero">
+    <p class="kicker">{sector.name[lang]}</p>
+    <h1>{sector.newsletter[lang]}</h1>
+    <p>{ui.tagline}</p>
+  </section>
+
+  {
+    latest ? (
+      <>
+        <h2 class="section-title">{ui.latestIssue}</h2>
+        <IssueView issue={latest} lang={lang} sector={sector}>
+          <SubscribeForm slot="after-first-story" lang={lang} sector={sector} source={`${sector.id}-home`} />
+        </IssueView>
+        {issues.length > 1 && (
+          <p>
+            <a href={`/${lang}/${sector.id}/issues`}>{ui.allIssues}</a>
+          </p>
+        )}
+      </>
+    ) : (
+      <>
+        <p class="sheet soon">{ui.noIssues}</p>
+        <SubscribeForm lang={lang} sector={sector} source={`${sector.id}-home`} />
+      </>
+    )
+  }
+</Base>
+
+<style>
+  .hero {
+    padding: 1.5rem 0 0.25rem;
+  }
+  .kicker {
+    margin: 0;
+    font-weight: 700;
+    color: var(--accent);
+  }
+  .hero h1 {
+    font-size: 2rem;
+    color: var(--primary);
+    margin: 0;
+  }
+  .hero p {
+    margin: 0.25rem 0 0;
+  }
+  .section-title {
+    font-size: 1.1rem;
+    margin: 1.5rem 0 0;
+    color: var(--muted);
+  }
+  .soon {
+    font-size: 1.2rem;
+    font-weight: 700;
+    text-align: center;
+    color: var(--primary);
+  }
+</style>
