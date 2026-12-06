@@ -13,8 +13,8 @@ DATA_DIR = REPO_ROOT / "data"  # each sector uses DATA_DIR / <sector id>
 PROMPTS_DIR = REPO_ROOT / "agent" / "prompts"
 ENV_FILE = REPO_ROOT / ".env"
 
-# Settings with no sensible default. OLLAMA_URL, OLLAMA_MODEL, DAILY_CAP, TIMEZONE and SECTOR
-# have defaults (SECTOR: agent/sectors/default.txt).
+# Settings with no sensible default. OLLAMA_URL, OLLAMA_MODEL, TRIAGE_MODEL, DAILY_CAP, TIMEZONE and
+# SECTOR have defaults (TRIAGE_MODEL: OLLAMA_MODEL; SECTOR: agent/sectors/default.txt).
 REQUIRED_VARS: tuple[str, ...] = (
     "BREVO_API_KEY",
     "SENDER_EMAIL",
@@ -32,6 +32,7 @@ def _split_list(value: str) -> list[str]:
 class Settings:
     ollama_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "qwen3:14b"
+    triage_model: str = ""  # empty means ollama_model
     brevo_api_key: str = ""
     sender_email: str = ""
     site_url: str = ""
@@ -53,6 +54,11 @@ class Settings:
         }
         return [name for name in REQUIRED_VARS if not values[name]]
 
+    @property
+    def triage(self) -> str:
+        """The model for the fast headline triage (TRIAGE_MODEL, else OLLAMA_MODEL)."""
+        return self.triage_model or self.ollama_model
+
 
 def load_settings(env_file: Path | None = ENV_FILE) -> Settings:
     """Read settings from the environment, after loading .env if it exists.
@@ -65,6 +71,7 @@ def load_settings(env_file: Path | None = ENV_FILE) -> Settings:
     return Settings(
         ollama_url=env.get("OLLAMA_URL", "").strip() or "http://127.0.0.1:11434",
         ollama_model=env.get("OLLAMA_MODEL", "").strip() or "qwen3:14b",
+        triage_model=env.get("TRIAGE_MODEL", "").strip(),
         brevo_api_key=env.get("BREVO_API_KEY", "").strip(),
         sender_email=env.get("SENDER_EMAIL", "").strip(),
         site_url=env.get("SITE_URL", "").strip().rstrip("/"),

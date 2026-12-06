@@ -108,7 +108,7 @@ def test_prompt_shows_the_lead_or_says_it_is_missing(cars: Sector) -> None:
 def test_scores_record_whether_the_lead_was_used(cars: Sector) -> None:
     reply = json.dumps({
         "country": "US", "gulf_relevance": 5, "impact": 5, "novelty": 5, "simplicity": 4,
-        "is_ad": False, "is_minor": False, "reason": "US recall",
+        "is_ad": False, "is_minor": False, "topic_type": "recall", "reason": "US recall",
     })  # fmt: skip
 
     class LLM:

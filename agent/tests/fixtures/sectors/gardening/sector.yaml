@@ -9,6 +9,8 @@ audience:
   ar: هواة الحدائق المنزلية في الخليج
   en: home gardeners in the Gulf
 countries_in_scope: [SA, AE]
+primary_country: AE
+topic_types: [water_rules, seed_prices, other]
 countries_out_of_scope_hint: [Egypt (prices in جنيه)]
 keep_keywords:
   ar: [حديق*, نبات*, بذور]

@@ -26,6 +26,8 @@ SECTORS_DIR = REPO_ROOT / "agent" / "sectors"
 TEMPLATE_ID = "_template"
 DEFAULT_FILE = "default.txt"
 ID_PATTERN = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
+TOPIC_TYPE_PATTERN = re.compile(r"^[a-z][a-z0-9_]{1,30}$")
+OTHER_TOPIC = "other"  # every pack lists it: the catch-all, exempt from the one-per-type rule
 
 SCORE_KEYS = ("gulf_relevance", "impact", "novelty", "simplicity")
 LANGS = ("ar", "en")
@@ -41,9 +43,16 @@ TEXT_FIELDS = (
     "puzzle_theme",
 )
 LIST_FIELDS = ("countries_out_of_scope_hint", "meme_templates")  # may be empty
+TOPIC_FIELD = "topic_types"
 LANG_TEXT_FIELDS = ("audience",)
 KEYWORD_FIELDS = ("keep_keywords", "drop_keywords")  # keep must be non-empty, drop may be empty
-OTHER_FIELDS = ("countries_in_scope", "score_weights", "max_non_gulf_picks")
+OTHER_FIELDS = (
+    "countries_in_scope",
+    "primary_country",
+    TOPIC_FIELD,
+    "score_weights",
+    "max_non_gulf_picks",
+)
 ALL_FIELDS = (*TEXT_FIELDS, *LIST_FIELDS, *LANG_TEXT_FIELDS, *KEYWORD_FIELDS, *OTHER_FIELDS)
 PACK_FILES = ("sector.yaml", "sources.yaml")
 
@@ -104,6 +113,8 @@ class Sector:
     audience_ar: str
     audience_en: str
     countries_in_scope: tuple[str, ...]
+    primary_country: str  # home country: its stories get +1 gulf_relevance (max 5)
+    topic_types: tuple[str, ...]  # one per pick at most (except "other")
     countries_out_of_scope_hint: tuple[str, ...]
     keep_keywords: Keywords
     drop_keywords: Keywords
@@ -151,6 +162,7 @@ class Sector:
             "minor_definition": self.minor_update_definition,
             "countries_in_scope": country_list(self.countries_in_scope),
             "country_codes": ", ".join(self.countries_in_scope),
+            "topic_types": ", ".join(self.topic_types),
             "countries_out_of_scope_hint": "; ".join(self.countries_out_of_scope_hint)
             or "other Arab countries",
             "sector_notes": notes.read_text(encoding="utf-8").strip() if notes.exists() else "",
@@ -230,6 +242,8 @@ def load_sector(
         audience_ar=_text(raw["audience"]["ar"]),
         audience_en=_text(raw["audience"]["en"]),
         countries_in_scope=tuple(c.upper() for c in raw["countries_in_scope"]),
+        primary_country=str(raw["primary_country"]).upper(),
+        topic_types=tuple(str(t) for t in raw[TOPIC_FIELD]),
         countries_out_of_scope_hint=tuple(_text(h) for h in raw.get(LIST_FIELDS[0]) or ()),
         keep_keywords=_keywords(raw["keep_keywords"]),
         drop_keywords=_keywords(raw.get("drop_keywords")),
@@ -297,6 +311,29 @@ def validate(raw: dict[str, Any], sector_id: str) -> list[str]:
             bad = [str(c) for c in codes if not re.fullmatch(r"[A-Za-z]{2}", str(c))]
             if bad:
                 errors.append(f"countries_in_scope: not 2-letter codes: {', '.join(bad)}")
+
+    if "primary_country" in raw:
+        pc = str(raw["primary_country"]).upper()
+        scope = [str(c).upper() for c in raw.get("countries_in_scope") or []]
+        if not re.fullmatch(r"[A-Z]{2}", pc):
+            errors.append(
+                f"primary_country must be a 2-letter code, not '{raw['primary_country']}'"
+            )
+        elif scope and pc not in scope:
+            errors.append(f"primary_country {pc} must be one of countries_in_scope")
+
+    if TOPIC_FIELD in raw:
+        types = raw[TOPIC_FIELD]
+        if not isinstance(types, list) or not types:
+            errors.append(f"{TOPIC_FIELD} must be a non-empty list")
+        else:
+            bad = [str(t) for t in types if not TOPIC_TYPE_PATTERN.match(str(t))]
+            if bad:
+                errors.append(f"{TOPIC_FIELD}: use lowercase_with_underscores: {', '.join(bad)}")
+            if OTHER_TOPIC not in types:
+                errors.append(f"{TOPIC_FIELD} must include '{OTHER_TOPIC}'")
+            if len(set(map(str, types))) != len(types):
+                errors.append(f"{TOPIC_FIELD} has duplicates")
 
     if "score_weights" in raw:
         w = raw["score_weights"]
@@ -409,7 +446,8 @@ def print_summary(s: Sector) -> None:
     w = s.score_weights
     print(f"Sector {s.id}: {s.name_en} / {s.name_ar}  (valid)")
     print(f"  newsletter: {s.newsletter_name_en} / {s.newsletter_name_ar}")
-    print(f"  in scope:   {country_list(s.countries_in_scope)}")
+    print(f"  in scope:   {country_list(s.countries_in_scope)}; home {s.primary_country}")
+    print(f"  topics:     {', '.join(s.topic_types)}")
     print(
         f"  keywords:   keep {len(s.keep_keywords.ar)} ar + {len(s.keep_keywords.en)} en, "
         f"drop {len(s.drop_keywords.ar)} ar + {len(s.drop_keywords.en)} en"

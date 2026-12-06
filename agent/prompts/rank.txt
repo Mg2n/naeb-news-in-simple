@@ -17,6 +17,7 @@ novelty (1 to 5): 5 = real, new news this week; 3 = an update to an ongoing stor
 simplicity (1 to 5): how easy it is to explain to a normal reader in 60 words. 5 = one clear fact; 1 = needs a lot of technical or financial background
 is_ad: true if it is a pure advertisement or promotion: a sale or offer, a shop or seller promotion, sponsored content or a press release with no news, a product listing, a "buy now" page
 is_minor: true if {{minor_definition}}
+topic_type: the one type that fits the story best, from: {{topic_types}}. Use other if none fits.
 reason: one short line in English explaining the scores, at most 20 words
 
 {{sector_notes}}

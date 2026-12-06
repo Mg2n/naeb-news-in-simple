@@ -17,6 +17,7 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_defaults_when_env_empty(tmp_path: Path) -> None:
     s = load_settings(tmp_path / "missing.env")
     assert s.ollama_model == "qwen3:14b"
+    assert s.triage == "qwen3:14b"  # TRIAGE_MODEL empty: the main model
     assert s.ollama_url == "http://127.0.0.1:11434"
     assert s.daily_cap == 300
     assert s.timezone == "Asia/Riyadh"

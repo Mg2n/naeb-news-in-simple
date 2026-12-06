@@ -11,6 +11,7 @@ audience:
   en: ordinary readers in Saudi Arabia and the Gulf (GCC) who buy and drive cars
 
 countries_in_scope: [SA, AE, KW, QA, BH, OM]
+primary_country: SA   # home country: its stories get +1 gulf_relevance (max 5)
 countries_out_of_scope_hint:
   - Egypt (prices in جنيه, Cairo, the El Nasr (النصر) car factory, outlets such as مصراوي, الأهرام, المصري اليوم, القاهرة 24, مبتدا)
   - Jordan (fuel prices for البنزين والسولار والكاز set monthly in فلس, Amman, outlets such as الأنباط, رؤيا, المملكة, موتري الأردن)
@@ -53,6 +54,11 @@ drop_keywords:
 
 impact_definition: how much it changes things for car buyers and drivers, such as prices, safety and recalls, important new launches, EVs and charging, laws, fines and regulation, and fuel.
 minor_update_definition: it is only a minor trim, colour, special edition, small facelift or spec update of an existing model, with no wider impact
+
+# The scoring step tags each story with one of these; an issue has at most 1 story per type
+# ("other" excepted), so it never carries two recalls.
+topic_types: [recall, prices_fuel, launch_new_model, ev_charging, regulation_traffic,
+              industry_factory, market_sales, other]
 
 score_weights:
   gulf_relevance: 2

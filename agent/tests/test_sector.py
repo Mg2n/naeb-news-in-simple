@@ -66,6 +66,8 @@ def test_cars_pack_values(cars: Sector) -> None:
     assert cars.score_weights == {"gulf_relevance": 2, "impact": 1, "novelty": 1, "simplicity": 1}
     assert cars.max_total == 25
     assert cars.max_non_gulf_picks == 2
+    assert cars.primary_country == "SA"
+    assert cars.topic_types[0] == "recall" and cars.topic_types[-1] == "other"
     assert cars.db_path.parts[-2:] == ("cars", "pipeline.db")
     assert cars.output_dir.parts[-2:] == ("cars", "output")
     assert len(load_sources(cars.sources_file)) >= 30
@@ -126,6 +128,11 @@ def test_blank_template_lists_every_empty_field(tmp_path: Path) -> None:
         ({"keep_keywords": {"ar": ["x"], "fr": ["y"]}}, "only 'ar' and 'en'"),
         ({"impact_defintion": "typo"}, "unknown fields (typo?): impact_defintion"),
         ({"audience": {"ar": "x"}}, "audience needs one line for: en"),
+        ({"primary_country": "EG"}, "primary_country EG must be one of countries_in_scope"),
+        ({"primary_country": "Saudi"}, "primary_country must be a 2-letter code"),
+        ({"topic_types": ["recall"]}, "topic_types must include 'other'"),
+        ({"topic_types": ["Recall", "other"]}, "lowercase_with_underscores: Recall"),
+        ({"topic_types": []}, "topic_types must be a non-empty list"),
     ],
 )
 def test_validation_errors(tmp_path: Path, change: dict, expected: str) -> None:

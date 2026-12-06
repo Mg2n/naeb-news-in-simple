@@ -62,6 +62,16 @@ CREATE TABLE IF NOT EXISTS score_cache (
     PRIMARY KEY (article_id, cache_key)
 );
 
+-- Every triage answer (importance 1-5, or 0 when not picked), by model/prompt version, so a
+-- rerun skips the headlines it has already read.
+CREATE TABLE IF NOT EXISTS triage_cache (
+    article_id   INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+    cache_key    TEXT NOT NULL,
+    importance   INTEGER NOT NULL,
+    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    PRIMARY KEY (article_id, cache_key)
+);
+
 CREATE TABLE IF NOT EXISTS runs (
     id           INTEGER PRIMARY KEY,
     step         TEXT NOT NULL,

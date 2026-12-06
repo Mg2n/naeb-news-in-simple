@@ -30,9 +30,11 @@ class LLM(Protocol):
 
 
 class Ollama:
-    def __init__(self, settings: Settings, timeout: float = 600.0) -> None:
+    def __init__(
+        self, settings: Settings, timeout: float = 600.0, model: str | None = None
+    ) -> None:
         self.url = f"{settings.ollama_url}/api/chat"
-        self.model = settings.ollama_model
+        self.model = model or settings.ollama_model
         self.timeout = timeout
 
     def generate_json(self, prompt: str, schema: dict[str, Any]) -> str:
@@ -41,7 +43,7 @@ class Ollama:
             "messages": [{"role": "user", "content": prompt}],
             "format": schema,  # Ollama structured output: constrains the reply to this schema
             "stream": False,
-            "think": False,
+            "think": False,  # qwen3: no reasoning tokens (much faster); every call goes here
             "keep_alive": "15m",
             "options": {"temperature": 0.1, "num_ctx": 8192},
         }

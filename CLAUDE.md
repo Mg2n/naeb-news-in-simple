@@ -21,7 +21,7 @@ A free weekly newsletter and website that explains the week's 3 most important c
 
 ## Stack
 - agent/: Python 3.12, uv, feedparser, trafilatura, httpx, Pillow, arabic-reshaper, python-bidi, Jinja2, FastAPI + HTMX (review app), SQLite at data/pipeline.db
-- Local AI: Ollama, model from OLLAMA_MODEL (default qwen3:14b, fallback qwen3:8b)
+- Local AI: Ollama, model from OLLAMA_MODEL (default qwen3:14b); headline triage uses TRIAGE_MODEL (qwen3:8b, faster; empty means OLLAMA_MODEL). Every call sends "think": false
 - site/: Astro + TypeScript on Cloudflare Workers (static assets + API routes), Cloudflare D1 for subscribers, Turnstile on signup, Cloudflare Web Analytics
 - Email: Brevo API (free plan: 300 emails a day, enforced by DAILY_CAP)
 - CI: GitHub Actions (ruff + pytest for agent, astro check + build for site, deploy on main)
@@ -41,9 +41,9 @@ A free weekly newsletter and website that explains the week's 3 most important c
 
 ## Sectors
 One engine runs any sector (cars now; later finance, AI and technology, and others). A new sector is a new folder, not a code change.
-- Engine: agent/newsinsimple/ and the shared prompts in agent/prompts/. Rule: no sector-specific words in agent/newsinsimple/ or agent/prompts/ (tests/test_sector.py checks this). Shared prompts get sector words through placeholders: {{sector_name_en}}, {{topic}}, {{audience}}, {{impact_definition}}, {{minor_definition}}, {{countries_in_scope}}, {{country_codes}}, {{countries_out_of_scope_hint}}, {{newsletter_name_en}}, {{sector_notes}}.
+- Engine: agent/newsinsimple/ and the shared prompts in agent/prompts/. Rule: no sector-specific words in agent/newsinsimple/ or agent/prompts/ (tests/test_sector.py checks this). Shared prompts get sector words through placeholders: {{sector_name_en}}, {{topic}}, {{audience}}, {{impact_definition}}, {{minor_definition}}, {{countries_in_scope}}, {{country_codes}}, {{topic_types}}, {{countries_out_of_scope_hint}}, {{newsletter_name_en}}, {{sector_notes}}.
 - Sector pack: agent/sectors/<id>/
-  - sector.yaml: id, names (ar/en), newsletter names, topic, audience (ar/en), countries_in_scope, countries_out_of_scope_hint, keep_keywords and drop_keywords (ar/en), impact_definition, minor_update_definition, score_weights, max_non_gulf_picks, meme_templates, puzzle_theme. sector.py validates it and lists every problem at once. _template/sector.yaml explains each field and the keyword rules.
+  - sector.yaml: id, names (ar/en), newsletter names, topic, audience (ar/en), countries_in_scope, primary_country, topic_types, countries_out_of_scope_hint, keep_keywords and drop_keywords (ar/en), impact_definition, minor_update_definition, score_weights, max_non_gulf_picks, meme_templates, puzzle_theme. sector.py validates it and lists every problem at once. _template/sector.yaml explains each field and the keyword rules.
   - sources.yaml: the sector's feeds.
   - prompts/: only overrides. <prompt>_notes.txt (e.g. rank_notes.txt) is inserted at {{sector_notes}}; a file named like a shared prompt (rank.txt) replaces it.
   - brand.yaml, memes/, style_ar.md, style_en.md: the sector's look and tone.
@@ -51,7 +51,8 @@ One engine runs any sector (cars now; later finance, AI and technology, and othe
 - Data: each sector uses data/<sector>/pipeline.db and data/<sector>/output/; sectors never share a database.
 - Keyword filter: before triage, an item is dropped unless its title or summary matches a keep keyword; it is also dropped if its title matches a drop keyword.
 - Country cap: rank asks the model for the story's country; a story about a country outside countries_in_scope gets gulf_relevance 2 at most, even in Arabic. agent/outlets.yaml tells the model where Google News outlets are from. Shortlisted stories are scored with their opening paragraphs (cached in articles.lead). After picking, each pick's country is checked against its full text (prompts/country_check.txt); an out-of-scope pick is re-scored with the cap and the next story takes its place (logged as SWAP).
-- Scores: articles.scores_json holds only the latest rank run's scores (cleared at the start of each run); score_cache keeps every score by prompt/model version for reuse.
+- Variety and home country: scoring also returns a topic_type from sector.yaml topic_types; the top 3 has at most 1 story per topic_type (other excepted). A story in primary_country gets +1 gulf_relevance (max 5).
+- Scores: articles.scores_json holds only the latest rank run's scores (cleared at the start of each run); score_cache keeps every score by prompt/model version for reuse, and triage_cache every triage answer (by triage model and prompt), so a rerun skips both.
 - make new-sector ID=<id>: copy _template to agent/sectors/<id>/ and print next steps (or use /new-sector <id>).
 - make sector-check ID=<id>: validate sector.yaml, test every feed, dry-run fetch to count candidates that pass the keyword filter (targets: 30+ working feeds, 50+ candidates a week).
 

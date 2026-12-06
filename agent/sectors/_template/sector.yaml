@@ -16,6 +16,8 @@ audience:                 # who reads it, one line per language
 
 countries_in_scope: [SA, AE, KW, QA, BH, OM]   # 2-letter codes; a story about any other country
                                                # gets gulf_relevance 2 at most
+primary_country: SA       # home country, one of countries_in_scope: its stories get +1 on
+                          # gulf_relevance (max 5), so they beat an equal story from a neighbour
 countries_out_of_scope_hint: []   # where off-scope Arabic news usually comes from, with clues the
                                   # model can spot (currency, cities, outlets), e.g.
                                   # - Egypt (prices in جنيه, Cairo, outlets such as مصراوي)
@@ -38,6 +40,11 @@ impact_definition: ""        # what "impact" means for these readers, one senten
                              # changes things for ...: prices, safety, rules ..."
 minor_update_definition: ""  # completes "true if ...": stories too small to cover, e.g. "it is only
                              # a minor trim, colour or special edition of an existing model"
+
+topic_types: [other]      # story types (lowercase_with_underscores), must include other. The
+                          # scoring step tags each story with one; an issue has at most 1 story
+                          # per type (other excepted). Cars: [recall, prices_fuel, launch_new_model,
+                          # ev_charging, regulation_traffic, industry_factory, market_sales, other]
 
 score_weights:            # whole numbers 0-5; total = sum of weight x score
   gulf_relevance: 2

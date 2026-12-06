@@ -71,12 +71,12 @@ def check_ollama(s: Settings) -> tuple[Check, list[str]]:
     return Check(True, "Ollama running", s.ollama_url), models
 
 
-def check_model(s: Settings, models: list[str]) -> Check:
-    want = s.ollama_model if ":" in s.ollama_model else f"{s.ollama_model}:latest"
+def check_model(s: Settings, models: list[str], name: str | None = None) -> Check:
+    name = name or s.ollama_model
+    want = name if ":" in name else f"{name}:latest"
     if want in models:
-        return Check(True, f"Model {s.ollama_model}", "pulled")
-    hint = f"not pulled (run: ollama pull {s.ollama_model})"
-    return Check(False, f"Model {s.ollama_model}", hint)
+        return Check(True, f"Model {name}", "pulled")
+    return Check(False, f"Model {name}", f"not pulled (run: ollama pull {name})")
 
 
 def check_generation(s: Settings) -> Check:
@@ -110,6 +110,7 @@ def check_env(s: Settings) -> list[Check]:
         for name in REQUIRED_VARS
     ]
     checks.append(Check(True, "env OLLAMA_MODEL", s.ollama_model))
+    checks.append(Check(True, "env TRIAGE_MODEL", s.triage_model or f"(not set: {s.ollama_model})"))
     checks.append(Check(s.daily_cap > 0, "env DAILY_CAP", str(s.daily_cap)))
     checks.append(Check(True, "env TIMEZONE", s.timezone))
     checks.append(Check(True, "env SECTOR", s.sector or "(not set: agent/sectors/default.txt)"))
@@ -143,6 +144,8 @@ def run_checks(sector_id: str | None = None) -> list[Check]:
     if ollama.ok:
         model = check_model(s, models)
         checks.append(model)
+        if s.triage != s.ollama_model:
+            checks.append(check_model(s, models, s.triage))
         if model.ok:
             print("  ... timing a 100-word answer (first load can take a minute)", flush=True)
             checks.append(check_generation(s))

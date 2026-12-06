@@ -16,6 +16,8 @@ from newsinsimple.rank import (
     Ranked,
     Scores,
     apply_topic_filter,
+    boost_home,
+    cached_triage_run,
     cap_out_of_scope,
     outlet_label,
     parse_country,
@@ -24,6 +26,7 @@ from newsinsimple.rank import (
     pick_top,
     score_article,
     score_prompt,
+    score_schema,
     shortlist,
     triage,
 )
@@ -53,13 +56,17 @@ def reply(**kw: Any) -> str:
         "simplicity": 3,
         "is_ad": False,
         "is_minor": False,
+        "topic_type": "other",
         "reason": "ok",
     }
     return json.dumps({**base, **kw})
 
 
 def scores(g: int = 3, i: int = 3, n: int = 3, s: int = 3, **kw: Any) -> Scores:
-    return Scores(g, i, n, s, kw.get("ad", False), kw.get("trim", False), "r")
+    return Scores(
+        g, i, n, s, kw.get("ad", False), kw.get("trim", False), "r",
+        kw.get("country", "GLOBAL"), kw.get("topic", "other"),
+    )  # fmt: skip
 
 
 def article(id: int, title: str = "", coverage: int = 1, weight: int = 2) -> Article:
@@ -140,7 +147,7 @@ def test_ask_json_strips_code_fences_and_think_tags() -> None:
 def test_score_schema_requires_all_fields() -> None:
     assert set(SCORE_SCHEMA["required"]) == {
         "country", "gulf_relevance", "impact", "novelty", "simplicity", "is_ad", "is_minor",
-        "reason",
+        "topic_type", "reason",
     }  # fmt: skip
     assert next(iter(SCORE_SCHEMA["properties"])) == "country"  # decided before gulf_relevance
 
@@ -162,7 +169,7 @@ def test_parse_triage_ignores_unknown_ids() -> None:
 def test_triage_maps_batch_numbers_to_article_ids(cars: Sector) -> None:
     arts = [article(10), article(20), article(30)]
     llm = FakeLLM(json.dumps({"picks": [{"id": 3, "importance": 5}, {"id": 1, "importance": 2}]}))
-    assert triage(llm, load_prompt("triage.txt", cars), arts) == {30: 5, 10: 2}
+    assert triage(llm, load_prompt("triage.txt", cars), arts) == {30: 5, 10: 2, 20: 0}
     assert "[2] (S, gulf outlet) Story 20" in llm.prompts[0]
 
 
@@ -395,3 +402,104 @@ def test_outlets_file_rejects_a_name_in_two_countries(tmp_path: Any) -> None:
     f.write_text("EG: [الوطن]\nSA: [الوطن]\n", encoding="utf-8")
     with pytest.raises(ValueError, match="listed under EG and SA"):
         load_outlets(f)
+
+
+# ---------- topic variety ----------
+
+
+def test_topic_type_comes_from_the_sector_list(cars: Sector) -> None:
+    llm = FakeLLM(reply(topic_type="recall"))
+    s = score_article(llm, load_prompt("rank.txt", cars), article(1), cars)
+    assert s.topic_type == "recall"
+    assert "recall, prices_fuel, launch_new_model" in llm.prompts[0]
+
+
+def test_unknown_topic_type_becomes_other(cars: Sector) -> None:
+    s = parse_scores(json.loads(reply(topic_type="Space Travel")), cars.topic_types)
+    assert s.topic_type == "other"
+    assert parse_scores(
+        json.loads(reply(topic_type="Prices Fuel")), cars.topic_types
+    ).topic_type == ("prices_fuel")
+
+
+def test_score_schema_limits_topic_type_to_the_sector(cars: Sector) -> None:
+    enum = score_schema(cars.topic_types)["properties"]["topic_type"]["enum"]
+    assert enum == list(cars.topic_types)
+    assert "enum" not in SCORE_SCHEMA["properties"]["topic_type"]  # base schema untouched
+
+
+def test_pick_top_takes_at_most_one_story_per_topic_type() -> None:
+    ranked = [
+        Ranked(article(1), scores(5, 5, 5, 5, topic="recall")),
+        Ranked(article(2), scores(5, 5, 5, 4, topic="recall")),
+        Ranked(article(3), scores(5, 5, 4, 4, topic="prices_fuel")),
+        Ranked(article(4), scores(5, 4, 4, 4, topic="launch_new_model")),
+    ]
+    assert [p.article.id for p in pick_top(ranked)] == [1, 3, 4]
+
+
+def test_other_topic_type_may_repeat() -> None:
+    ranked = [Ranked(article(i), scores(5, 5, 5, 5 - i)) for i in (1, 2, 3)]
+    assert len(pick_top(ranked)) == 3
+
+
+# ---------- home country ----------
+
+
+def test_home_country_gets_one_more_gulf_relevance() -> None:
+    sa = boost_home(scores(4, country="SA"), "SA")
+    assert sa.gulf_relevance == 5 and "home country SA" in sa.reason
+    assert boost_home(scores(5, country="SA"), "SA").gulf_relevance == 5  # max 5
+    assert boost_home(scores(4, country="AE"), "SA").gulf_relevance == 4
+    assert boost_home(scores(3, country="GLOBAL"), "SA").gulf_relevance == 3
+
+
+def test_saudi_story_beats_an_equal_uae_story(cars: Sector) -> None:
+    tpl = load_prompt("rank.txt", cars)
+    ae = score_article(FakeLLM(reply(country="AE", gulf_relevance=4)), tpl, article(1), cars)
+    sa = score_article(FakeLLM(reply(country="SA", gulf_relevance=4)), tpl, article(2), cars)
+    assert sa.total == ae.total + 2  # gulf_relevance counts twice for cars
+    assert pick_top([Ranked(article(1), ae), Ranked(article(2), sa)], n=1)[0].article.id == 2
+
+
+def test_out_of_scope_story_gets_no_home_boost(cars: Sector) -> None:
+    llm = FakeLLM(reply(country="US", gulf_relevance=5))
+    s = score_article(llm, load_prompt("rank.txt", cars), article(1), cars)
+    assert s.gulf_relevance == 2
+
+
+# ---------- triage cache ----------
+
+
+def test_triage_rerun_reads_only_new_headlines(cars: Sector) -> None:
+    conn = connect(cars.db_path)
+    for i in (1, 2, 3):
+        conn.execute(
+            "INSERT INTO articles (id, url, title, week, status) "
+            "VALUES (?, ?, ?, '2026-12-06', 'candidate')",
+            (i, f"https://x/{i}", f"Story {i}"),
+        )
+    conn.commit()
+    tpl = load_prompt("triage.txt", cars)
+    first = FakeLLM(json.dumps({"picks": [{"id": 1, "importance": 5}]}))
+    got = cached_triage_run(conn, first, "m", tpl, [article(1), article(2)], cars, {})
+    assert got == {1: 5, 2: 0}
+
+    again = FakeLLM(json.dumps({"picks": [{"id": 1, "importance": 3}]}))
+    got = cached_triage_run(conn, again, "m", tpl, [article(1), article(2), article(3)], cars, {})
+    assert got == {1: 5, 2: 0, 3: 3}
+    assert len(again.prompts) == 1 and "Story 3" in again.prompts[0]
+    assert "Story 1" not in again.prompts[0]  # cached, not sent again
+
+    other_model = FakeLLM(json.dumps({"picks": []}))
+    cached_triage_run(conn, other_model, "m2", tpl, [article(1)], cars, {})
+    assert len(other_model.prompts) == 1  # a different model is not a cache hit
+
+
+def test_failed_triage_batch_is_not_cached(cars: Sector) -> None:
+    conn = connect(cars.db_path)
+    conn.execute("INSERT INTO articles (id, url, title, week) VALUES (1, 'u', 't', '2026-12-06')")
+    conn.commit()
+    tpl = load_prompt("triage.txt", cars)
+    cached_triage_run(conn, FakeLLM("x", "x", "x"), "m", tpl, [article(1)], cars, {})
+    assert conn.execute("SELECT count(*) FROM triage_cache").fetchone()[0] == 0

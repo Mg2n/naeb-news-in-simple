@@ -12,13 +12,17 @@ Steps:
    model sees where a story happens, not only the headline.
 4. Score each shortlisted story (prompts/rank.txt). A story about a country outside the
    sector's countries_in_scope gets gulf_relevance 2 at most.
-5. Pick the top 3, then check each pick's country against its full text
-   (prompts/country_check.txt); a pick that turns out to be about a country outside the scope
-   is re-scored with the cap and the next story takes its place.
+   Each story also gets a topic_type from the sector's topic_types, and a story in the
+   sector's primary_country gets +1 gulf_relevance (max 5).
+5. Pick the top 3 (at most 1 per topic_type, "other" excepted), then check each pick's
+   country against its full text (prompts/country_check.txt); a pick that turns out to be
+   about a country outside the scope is re-scored with the cap and the next story takes its
+   place.
 
 Words, weights and the countries in scope come from the sector pack
 (agent/sectors/<id>/sector.yaml). articles.scores_json holds only this run's scores; every
-score is also kept in score_cache, so a rerun with the same prompt and model reuses it.
+score is also kept in score_cache, and every triage answer in triage_cache, so a rerun with
+the same prompt and model reuses them. Triage may use a smaller, faster model (TRIAGE_MODEL).
 """
 
 from __future__ import annotations
@@ -53,7 +57,14 @@ from newsinsimple.ollama import (
     prompt_version,
     render,
 )
-from newsinsimple.sector import COUNTRY_NAMES, SCORE_KEYS, Sector, SectorError, load_active
+from newsinsimple.sector import (
+    COUNTRY_NAMES,
+    OTHER_TOPIC,
+    SCORE_KEYS,
+    Sector,
+    SectorError,
+    load_active,
+)
 from newsinsimple.sources import load_outlets, make_client, outlet_key, outlets_version
 from newsinsimple.topic import TopicFilter
 
@@ -82,10 +93,22 @@ SCORE_SCHEMA: dict[str, Any] = {
         **{k: {"type": "integer", "minimum": 1, "maximum": 5} for k in SCORE_KEYS},
         "is_ad": {"type": "boolean"},
         "is_minor": {"type": "boolean"},
+        "topic_type": {"type": "string"},
         "reason": {"type": "string"},
     },
-    "required": ["country", *SCORE_KEYS, "is_ad", "is_minor", "reason"],
+    "required": ["country", *SCORE_KEYS, "is_ad", "is_minor", "topic_type", "reason"],
 }
+
+
+def score_schema(topic_types: Sequence[str]) -> dict[str, Any]:
+    """SCORE_SCHEMA with topic_type limited to the sector's types."""
+    props = {
+        **SCORE_SCHEMA["properties"],
+        "topic_type": {"type": "string", "enum": list(topic_types)},
+    }
+    return {**SCORE_SCHEMA, "properties": props}
+
+
 TRIAGE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -125,6 +148,7 @@ class Scores:
     is_minor: bool
     reason: str
     country: str = GLOBAL
+    topic_type: str = OTHER_TOPIC
     lead_used: bool = False  # False: scored from the headline and summary only
     weights: Mapping[str, int] = field(default=DEFAULT_WEIGHTS, compare=False, repr=False)
 
@@ -209,7 +233,15 @@ def parse_country(value: Any) -> str:
     return code
 
 
-def parse_scores(data: dict[str, Any]) -> Scores:
+def parse_topic_type(value: Any, topic_types: Sequence[str] | None) -> str:
+    """The sector's topic type; anything else (or nothing to check against) falls back to other."""
+    v = "_".join(str(value).lower().replace("-", " ").split())
+    if topic_types is None:
+        return v or OTHER_TOPIC
+    return v if v in topic_types else OTHER_TOPIC
+
+
+def parse_scores(data: dict[str, Any], topic_types: Sequence[str] | None = None) -> Scores:
     """Validate one scoring reply. Raises InvalidReply."""
     values: dict[str, Any] = {"country": parse_country(data["country"])}
     for k in SCORE_KEYS:
@@ -226,7 +258,8 @@ def parse_scores(data: dict[str, Any]) -> Scores:
     reason = " ".join(str(data["reason"]).split())
     if not reason:
         raise InvalidReply("reason is empty")
-    return Scores(**values, reason=reason)
+    topic_type = parse_topic_type(data["topic_type"], topic_types)
+    return Scores(**values, topic_type=topic_type, reason=reason)
 
 
 def score_prompt(template: str, a: Article, outlets: Mapping[str, str] | None = None) -> str:
@@ -256,6 +289,18 @@ def cap_out_of_scope(s: Scores, in_scope: Sequence[str]) -> Scores:
     )
 
 
+def boost_home(s: Scores, primary_country: str) -> Scores:
+    """A story in the sector's home country gets +1 gulf_relevance (max 5), so it beats an
+    equal story from a neighbouring country."""
+    if s.country != primary_country or s.gulf_relevance >= 5:
+        return s
+    return replace(
+        s,
+        gulf_relevance=s.gulf_relevance + 1,
+        reason=f"{s.reason} [+1 gulf_relevance: home country {primary_country}]",
+    )
+
+
 def score_article(
     llm: LLM,
     template: str,
@@ -263,9 +308,14 @@ def score_article(
     sector: Sector,
     outlets: Mapping[str, str] | None = None,
 ) -> Scores:
-    s = ask_json(llm, score_prompt(template, a, outlets), SCORE_SCHEMA, parse_scores)
+    s = ask_json(
+        llm,
+        score_prompt(template, a, outlets),
+        score_schema(sector.topic_types),
+        lambda d: parse_scores(d, sector.topic_types),
+    )
     s = replace(s, weights=sector.score_weights, lead_used=bool(a.lead))
-    return cap_out_of_scope(s, sector.countries_in_scope)
+    return boost_home(cap_out_of_scope(s, sector.countries_in_scope), sector.primary_country)
 
 
 # ---------- opening paragraphs and full text ----------
@@ -437,7 +487,8 @@ def triage(
     articles: Sequence[Article],
     outlets: Mapping[str, str] | None = None,
 ) -> dict[int, int]:
-    """Importance 1-5 for headlines worth a closer look (article id -> importance)."""
+    """Importance for every headline in a batch the model answered (article id -> 1-5, or 0
+    when not picked). Headlines of a batch that failed are left out, so they are not cached."""
     result: dict[int, int] = {}
     for start in range(0, len(articles), TRIAGE_BATCH):
         batch = articles[start : start + TRIAGE_BATCH]
@@ -452,8 +503,8 @@ def triage(
         except InvalidReply as e:
             log.warning("Triage batch %d skipped: %s", start // TRIAGE_BATCH + 1, e)
             continue
-        for i, imp in picks.items():
-            result[batch[i - 1].id] = imp
+        for i, a in enumerate(batch, 1):
+            result[a.id] = picks.get(i, 0)
         log.info(
             "Triage %d/%d: %d of %d kept",
             start // TRIAGE_BATCH + 1,
@@ -468,7 +519,7 @@ def shortlist(
     articles: Sequence[Article], importance: dict[int, int], limit: int = SHORTLIST
 ) -> list[Article]:
     """The `limit` best triaged stories: importance, then coverage, then source weight."""
-    picked = [a for a in articles if a.id in importance]
+    picked = [a for a in articles if importance.get(a.id, 0) > 0]
     picked.sort(key=lambda a: (importance[a.id], a.coverage, a.weight), reverse=True)
     return picked[:limit]
 
@@ -486,13 +537,18 @@ def pick_top(
     n: int = TOP_N,
     max_outside_gulf: int = MAX_OUTSIDE_GULF,
 ) -> list[Ranked]:
-    """Best `n` non-rejected stories, at most `max_outside_gulf` non-Gulf, no repeated event."""
+    """Best `n` non-rejected stories: at most `max_outside_gulf` non-Gulf, at most 1 per
+    topic_type ("other" excepted, so an issue never has two recalls), no repeated event."""
     picks: list[Ranked] = []
     outside = 0
     for r in sorted(ranked, key=sort_key, reverse=True):
         if r.scores.rejected:
             continue
         if not r.scores.is_gulf and outside >= max_outside_gulf:
+            continue
+        t = r.scores.topic_type
+        if t != OTHER_TOPIC and any(p.scores.topic_type == t for p in picks):
+            log.info("Skipped (already have a %s story): %s", t, r.article.title)
             continue
         if any(same_story(r.article, p.article) for p in picks):
             log.info("Skipped (same event as a pick): %s", r.article.title)
@@ -546,6 +602,47 @@ def clear_scores(conn: sqlite3.Connection, week: str) -> None:
         (week,),
     )
     conn.commit()
+
+
+def cached_triage(conn: sqlite3.Connection, ids: Sequence[int], key: str) -> dict[int, int]:
+    if not ids:
+        return {}
+    rows = conn.execute(
+        f"SELECT article_id, importance FROM triage_cache WHERE cache_key = ? "
+        f"AND article_id IN ({','.join('?' * len(ids))})",
+        [key, *ids],
+    )
+    return {r["article_id"]: r["importance"] for r in rows}
+
+
+def save_triage(conn: sqlite3.Connection, importance: Mapping[int, int], key: str) -> None:
+    conn.executemany(
+        "INSERT OR REPLACE INTO triage_cache (article_id, cache_key, importance) VALUES (?, ?, ?)",
+        [(aid, key, imp) for aid, imp in importance.items()],
+    )
+    conn.commit()
+
+
+def cached_triage_run(
+    conn: sqlite3.Connection,
+    llm: LLM,
+    model: str,
+    template: str,
+    articles: Sequence[Article],
+    sector: Sector,
+    outlets: Mapping[str, str],
+) -> dict[int, int]:
+    """Triage, reusing triage_cache: only headlines never triaged with this model, prompt and
+    outlet list go to the model."""
+    key = f"{sector.id}:{model}:{prompt_version(template)}:{outlets_version()}"
+    importance = cached_triage(conn, [a.id for a in articles], key)
+    todo = [a for a in articles if a.id not in importance]
+    log.info("Triage with %s: %d headlines cached, %d to read", model, len(importance), len(todo))
+    if todo:
+        new = triage(llm, template, todo, outlets)
+        save_triage(conn, new, key)
+        importance.update(new)
+    return importance
 
 
 def cached_scores(
@@ -626,33 +723,59 @@ def apply_topic_filter(
     return kept
 
 
+class Timer:
+    """Seconds per step, in order."""
+
+    def __init__(self) -> None:
+        self.steps: dict[str, float] = {}
+        self._last = time.monotonic()
+
+    def lap(self, step: str) -> float:
+        now = time.monotonic()
+        self.steps[step] = self.steps.get(step, 0.0) + now - self._last
+        self._last = now
+        return self.steps[step]
+
+    @property
+    def total(self) -> float:
+        return sum(self.steps.values())
+
+
 def _rank(
     conn: sqlite3.Connection,
     llm: Ollama,
+    triage_llm: Ollama,
     articles: list[Article],
     sector: Sector,
     score_all: bool,
     limit: int,
     run_id: int | None,
+    timer: Timer,
 ) -> list[Ranked]:
     rank_tpl, triage_tpl = load_prompt("rank.txt", sector), load_prompt("triage.txt", sector)
     outlets = load_outlets()
-    # The filled-in template includes the sector's words, so a pack edit re-scores.
-    cache_key = f"{sector.id}:{llm.model}:{prompt_version(rank_tpl)}:{outlets_version()}"
-    started = time.monotonic()
+    # The filled-in template includes the sector's words, so a pack edit re-scores. The home
+    # country's +1 is stored with the scores, so it is part of the key too.
+    cache_key = (
+        f"{sector.id}:{llm.model}:{prompt_version(rank_tpl)}:{outlets_version()}"
+        f":home={sector.primary_country}"
+    )
     if score_all or len(articles) <= limit:
         todo = list(articles)
     else:
-        importance = triage(llm, triage_tpl, articles, outlets)
+        importance = cached_triage_run(
+            conn, triage_llm, triage_llm.model, triage_tpl, articles, sector, outlets
+        )
         todo = shortlist(articles, importance, limit)
         log.info(
             "Triage kept %d; scoring the top %d (%.0fs)",
-            len(importance),
+            sum(1 for v in importance.values() if v > 0),
             len(todo),
-            time.monotonic() - started,
+            timer.lap("triage"),
         )
 
     todo = fetch_leads(conn, todo)
+    timer.lap("opening paragraphs")
     ranked: list[Ranked] = []
     failed = 0
     for i, a in enumerate(todo, 1):
@@ -672,6 +795,7 @@ def _rank(
         if i % 10 == 0:
             log.info("Scored %d/%d", i, len(todo))
 
+    timer.lap("scoring")
     rejected = [r for r in ranked if r.scores.rejected]
     log.info(
         "Scored %d, rejected %d (ads %d, minor updates %d), capped out of scope %d, "
@@ -705,6 +829,7 @@ def _rank(
     if len(picks) < TOP_N:
         log.warning("Only %d picks (need %d).", len(picks), TOP_N)
     full = sum(mark_picked(conn, r) for r in picks)
+    timer.lap("picking + full-text checks")
 
     conn.execute(
         "UPDATE runs SET status = 'ok', message = ?, "
@@ -712,7 +837,8 @@ def _rank(
         (
             f"candidates {len(articles)}, scored {len(ranked)}, picks {len(picks)}, "
             f"re-scored after full-text check {len(rescored)}, "
-            f"full text {full}/{len(picks)}, {time.monotonic() - started:.0f}s",
+            f"full text {full}/{len(picks)}, "
+            + ", ".join(f"{k} {v:.0f}s" for k, v in timer.steps.items()),
             run_id,
         ),
     )
@@ -725,6 +851,8 @@ def run(week: str | None, score_all: bool, limit: int, sector: Sector) -> int:
     tz = ZoneInfo(settings.timezone)
     window = week_window(week, datetime.now(tz), tz)
     llm = Ollama(settings)
+    triage_llm = Ollama(settings, model=settings.triage)
+    timer = Timer()
 
     with connect(sector.db_path) as conn:
         articles = load_articles(conn, window.week)
@@ -742,16 +870,18 @@ def run(week: str | None, score_all: bool, limit: int, sector: Sector) -> int:
         ).lastrowid
         conn.commit()
         log.info(
-            "Sector %s | issue %s: %d candidates, model %s",
+            "Sector %s | issue %s: %d candidates, scoring model %s, triage model %s",
             sector.id,
             window.week,
             len(articles),
             llm.model,
+            triage_llm.model,
         )
         articles = apply_topic_filter(conn, articles, TopicFilter.for_sector(sector))
+        timer.lap("keyword filter")
 
         try:
-            picks = _rank(conn, llm, articles, sector, score_all, limit, run_id)
+            picks = _rank(conn, llm, triage_llm, articles, sector, score_all, limit, run_id, timer)
         except Exception as e:
             conn.execute(
                 "UPDATE runs SET status = 'failed', message = ?, "
@@ -761,6 +891,7 @@ def run(week: str | None, score_all: bool, limit: int, sector: Sector) -> int:
             conn.commit()
             raise
         print_picks(conn, picks, window.week, sector)
+        print_times(timer, triage_llm.model, llm.model)
     return 0 if len(picks) == TOP_N else 1
 
 
@@ -783,13 +914,25 @@ def print_picks(
         print(f"   {a.publisher} ({a.region}, {a.lang})  {when}  carried by {a.coverage} feed(s)")
         print(
             f"   total {s.total}/{sector.max_total} | gulf {s.gulf_relevance}, impact {s.impact}, "
-            f"novelty {s.novelty}, simplicity {s.simplicity} | country {s.country}, "
+            f"novelty {s.novelty}, simplicity {s.simplicity}"
+        )
+        print(
+            f"   topic_type {s.topic_type} | country {s.country}, "
             f"{'Gulf' if s.is_gulf else 'outside Gulf'}"
         )
         print(f"   reason: {s.reason}")
         print(f"   scored from: {'title + opening paragraphs' if s.lead_used else 'title only'}")
         print(f"   text: {row['text_source']} ({row['chars']} chars){flag}")
         print(f"   {row['canonical_url']}")
+
+
+def print_times(timer: Timer, triage_model: str, score_model: str) -> None:
+    models = {"triage": triage_model, "scoring": score_model}
+    print("\nTime per step")
+    for step, secs in timer.steps.items():
+        model = f"  ({models[step]})" if step in models else ""
+        print(f"   {step:<28} {secs:7.1f}s{model}")
+    print(f"   {'total':<28} {timer.total:7.1f}s")
 
 
 def main(argv: list[str] | None = None) -> int:
