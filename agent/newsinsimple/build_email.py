@@ -141,11 +141,15 @@ def context(
             "teaser": brand.puzzle_text("teaser", lang),
             "button": brand.puzzle_text("button", lang),
             "url": page_url(site_url, lang, sector_id, "mishwar", slug),
+            "image": None,  # copy kit: the puzzle image, shown instead of the button
+            "solution": None,  # copy kit: {"image", "number"} of last week's puzzle, solved
         },
         "web_url": page_url(site_url, lang, sector_id, "issues", slug),
         "font_faces": [
             {"weight": w, "url": f"{site_url}/fonts/{name}"} for w, name in FONT_FACES.items()
-        ],
+        ]
+        if site_url
+        else [],
         "unsubscribe_url": UNSUBSCRIBE_TOKEN,
         "c": {
             "primary": brand.primary,
@@ -179,7 +183,7 @@ class _Images(HTMLParser):
             self.missing_alt.append(a.get("src") or "?")
 
 
-def email_problems(html: str, lang: str) -> list[str]:
+def email_problems(html: str, lang: str, unsubscribe: str = UNSUBSCRIBE_TOKEN) -> list[str]:
     """Every rule the email breaks; empty means it passes."""
     problems = []
     size = len(html.encode("utf-8"))
@@ -188,8 +192,8 @@ def email_problems(html: str, lang: str) -> list[str]:
     parser = _Images()
     parser.feed(html)
     problems += [f"email_{lang}.html: image without alt text: {src}" for src in parser.missing_alt]
-    if UNSUBSCRIBE_TOKEN not in html:
-        problems.append(f"email_{lang}.html has no {UNSUBSCRIBE_TOKEN} link")
+    if unsubscribe not in html:
+        problems.append(f"email_{lang}.html has no {unsubscribe} link")
     want = 'dir="rtl" lang="ar"' if lang == "ar" else 'dir="ltr" lang="en"'
     if want not in html:
         problems.append(f"email_{lang}.html: <html> must have {want}")

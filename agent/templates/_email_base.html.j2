@@ -53,7 +53,7 @@
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" dir="{{ dir }}">
       <tr>
         <td align="{{ start }}" valign="middle">
-          <a href="{{ web_url }}" style="text-decoration:none;"><img src="{{ logo }}" width="240" height="56" alt="{{ name }}" style="width:240px;height:56px;"></a>
+          {% if web_url %}<a href="{{ web_url }}" style="text-decoration:none;">{% endif %}<img src="{{ logo }}" width="240" height="56" alt="{{ name }}" style="width:240px;height:56px;">{% if web_url %}</a>{% endif %}
         </td>
         <td align="{{ end }}" valign="middle" style="font-family:{{ font }};font-size:13px;line-height:18px;color:{{ c.background }};">
           {% block issue_label %}#{{ number }}{% endblock %}<br>{{ slug | longdate(lang) }}
@@ -94,18 +94,32 @@
   <tr><td class="pad" bgcolor="{{ c.primary }}" align="center" style="background:{{ c.primary }};padding:28px 24px;text-align:center;">
     <p style="margin:0 0 6px;font-family:{{ font }};font-size:24px;line-height:34px;font-weight:700;color:{{ c.background }};">{{ puzzle.name }}</p>
     <p style="margin:0 0 18px;font-family:{{ font }};font-size:16px;line-height:26px;color:{{ c.background }};">{{ puzzle.teaser }}</p>
+    {% if puzzle.image %}
+    {#- Copy kit: the puzzle is an image (no website). -#}
+    <img src="{{ puzzle.image }}" width="552" alt="{{ puzzle.name }} #{{ number }}" style="width:100%;max-width:552px;border-radius:8px;margin:0 auto;">
+    {% else %}
     <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center">
       <tr><td bgcolor="{{ c.accent }}" style="background:{{ c.accent }};border-radius:8px;">
         <a href="{{ puzzle.url }}" style="display:inline-block;padding:12px 28px;font-family:{{ font }};font-size:17px;line-height:24px;font-weight:700;color:#FFFFFF;text-decoration:none;border-radius:8px;">{{ puzzle.button }}</a>
       </td></tr>
     </table>
+    {% endif %}
   </td></tr>
+  {% if puzzle.solution %}
+  {#- Last week's puzzle, solved. -#}
+  <tr><td class="pad sheet" bgcolor="#FFFFFF" style="background:#FFFFFF;padding:24px 24px 28px;">
+    <h2 class="h2 ink" style="margin:0 0 12px;font-family:{{ font }};font-size:20px;line-height:30px;font-weight:700;color:{{ c.text }};text-align:{{ start }};">{% block solution_title %}{% endblock %}</h2>
+    <img src="{{ puzzle.solution.image }}" width="552" alt="{{ puzzle.name }} #{{ puzzle.solution.number }}" style="width:100%;max-width:552px;border-radius:8px;">
+  </td></tr>
+  {% endif %}
 
   {#- Footer -#}
   <tr><td class="pad" align="center" style="padding:24px 24px 8px;font-family:{{ font }};font-size:13px;line-height:22px;color:#5F5A52;text-align:center;">
     <span class="muted">{% block footer_why %}{% endblock %}</span><br>
+    {% if web_url %}
     <a class="link" href="{{ web_url }}" style="color:{{ c.primary }};">{% block web_label %}{% endblock %}</a>
     &nbsp;·&nbsp;
+    {% endif %}
     <a class="link" href="{{ unsubscribe_url }}" style="color:{{ c.primary }};">{% block unsub_label %}{% endblock %}</a><br>
     <span class="muted">{% block made_by %}{% endblock %}</span>
   </td></tr>

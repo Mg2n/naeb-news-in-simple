@@ -106,7 +106,7 @@ def check_env(s: Settings) -> list[Check]:
     checks += [
         Check(name not in missing, f"env {name}", "set")
         if name not in missing
-        else Check(False, f"env {name}", "empty (needed from Phase 4)", warn=True)
+        else Check(False, f"env {name}", "empty (fine: only the parked website uses it)", warn=True)
         for name in REQUIRED_VARS
     ]
     checks.append(Check(True, "env OLLAMA_MODEL", s.ollama_model))

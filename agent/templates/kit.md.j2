@@ -1,0 +1,106 @@
+{#- One language of the copy kit (make kit). Headings are for the editor; the text in each fenced
+    block is what goes into Brevo, in this order. -#}
+# {{ name }} · {{ words.issue_label }} · {{ date }}
+
+Paste each block into Brevo in this order. The images are in this folder; email_{{ lang }}.html (one folder up) shows how the email should look.
+
+## Subject line
+
+```text
+{{ subject }}
+```
+
+## Preview text
+
+```text
+{{ preview }}
+```
+
+## Header image
+
+logo.png (alt text: `{{ name }}`)
+
+## Intro
+
+```text
+{{ intro }}
+```
+{% for s in stories %}
+
+## Story {{ s.position }}
+
+Image: card_{{ s.position }}.png (alt text: `{{ s.card_alt }}`), linked to the source below.
+
+Headline:
+
+```text
+{{ s.headline }}
+```
+
+Body:
+
+```text
+{{ s.body }}
+```
+
+Source name:
+
+```text
+{{ words.source_label }}: {{ s.source_name }}
+```
+
+Source link:
+
+```text
+{{ s.source_url }}
+```
+{% endfor %}
+
+## Meme
+
+Title:
+
+```text
+{{ words.meme_title }}
+```
+
+Image: meme.png. Caption (also the alt text):
+
+```text
+{{ meme.top_text }}
+{{ meme.bottom_text }}
+```
+
+## {{ puzzle.name }}
+
+Title:
+
+```text
+{{ puzzle.name }} #{{ number }}
+```
+
+Image: mishwar.png. Text:
+
+```text
+{{ puzzle.teaser }}
+```
+{% if has_solution %}
+
+## Last week's solution
+
+Title:
+
+```text
+{{ words.solution_title }}
+```
+
+Image: last_week_solution.png
+{% endif %}
+
+## Footer line
+
+```text
+{{ words.footer_why }} {{ words.made_by }}
+```
+
+Brevo adds the unsubscribe link: keep its `{{ brevo_unsubscribe }}` link in the template footer.

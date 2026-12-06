@@ -13,7 +13,7 @@ STORY ?=
 SECTOR ?=
 SECTOR_ARG := $(if $(SECTOR),--sector $(SECTOR))
 
-.PHONY: help setup doctor test lint fetch rank sources draft write build preview review send backup \
+.PHONY: help setup doctor test lint fetch rank sources draft write build preview kit review backup \
 	new-sector sector-check site-dev site-deploy
 
 help: ## Show this help (add SECTOR=<id> to any pipeline command)
@@ -76,21 +76,21 @@ build: ## Render cards, meme and both emails for the latest draft (SLUG=YYYY-MM-
 preview: ## Build, then open both emails in the browser (SLUG=YYYY-MM-DD)
 	$(AGENT) python -m newsinsimple.build_email --open $(SLUG_ARG) $(SECTOR_ARG)
 
+kit: ## Build the copy kit to paste into Brevo by hand: data/<sector>/kits/<slug>/ (SLUG=YYYY-MM-DD)
+	$(AGENT) python -m newsinsimple.kit $(SLUG_ARG) $(SECTOR_ARG)
+
 # Later phases: they fail loudly until built.
 
 review: ## Start the review app at http://127.0.0.1:8000
 	@echo "make review: not built yet (Phase 5)"; exit 1
 
-send: ## Send an approved issue: SLUG=YYYY-MM-DD [TEST=1]
-	@test -n "$(SLUG)" || { echo "Usage: make send SLUG=YYYY-MM-DD [TEST=1]"; exit 1; }
-	@echo "make send: not built yet (Phase 5)"; exit 1
-
-backup: ## Copy the sector's pipeline.db to data/backups/ (D1 export comes in Phase 6)
+backup: ## Copy the sector's pipeline.db to data/backups/
 	@$(AGENT) python -m newsinsimple.db --backup $(SECTOR_ARG)
 
-site-dev: ## Build and run the website and API locally with wrangler at http://127.0.0.1:8787
+# The website (site/) is parked: kept in the repo and tested, not deployed.
+site-dev: ## (Parked) Build and run the website and API locally at http://127.0.0.1:8787
 	@test -f site/.dev.vars || cp site/.dev.vars.example site/.dev.vars
 	cd site && npm run db:migrate:local && npx astro build && npx wrangler dev --ip 127.0.0.1 --port 8787
 
-site-deploy: ## Build and deploy the website to Cloudflare
-	cd site && npm run deploy
+site-deploy: ## (Parked) The website is not deployed for now
+	@echo "The website is parked (see CLAUDE.md). To deploy it anyway: cd site && npm run deploy"; exit 1

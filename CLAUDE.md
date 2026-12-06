@@ -1,48 +1,51 @@
 # News In Simple
 
-A free weekly newsletter and website that explains the week's 3 most important car stories for Saudi Arabia and the Gulf, in plain Arabic and plain English. Built by NaebAI.
+A free weekly newsletter that explains the week's 3 most important car stories for Saudi Arabia and the Gulf, in plain Arabic and plain English. Built by NaebAI.
 
 ## How it works
 1. Thursday 21:00 (Asia/Riyadh) the local agent fetches car news from RSS feeds, ranks it, and picks the top 3 stories of the last 7 days.
 2. It writes an Arabic edition and an English edition (each written from the facts, not translated), makes photo cards and a meme, and runs checks.
-3. A founder reviews both editions in the review app (localhost:8000) and clicks Approve.
-4. Approve publishes the issue to the website (git push, auto deploy) and the sender emails confirmed subscribers through Brevo.
-5. Each issue links to Mishwar, a weekly route puzzle on the website.
+3. A founder reviews both editions in the review app (localhost:8000): edits, picks the meme, marks check failures "reviewed, OK".
+4. "Export copy kit" (or make kit) writes data/<sector>/kits/<slug>/: per language the cards, meme, Mishwar image and kit.md (every text block in order), a browser preview of each email, and a zip per language.
+5. The founder pastes the kit into Brevo by hand and sends from Brevo. There is no website and no automatic sending for now.
+6. Each issue carries Mishwar, a weekly route puzzle, as an image; the next week's kit carries its solution.
 
 ## Hard rules
 - All AI runs locally through Ollama. Never add a paid AI API.
-- Nothing is sent to subscribers without a human Approve.
-- Only confirmed (double opt-in) subscribers receive issues. Every email has a one-click unsubscribe link and List-Unsubscribe headers.
+- Nothing is sent to subscribers without a human review. The agent never sends email or publishes anything; the founder sends from Brevo.
+- Only confirmed (double opt-in) subscribers receive issues (a Brevo double opt-in form and list). Every email has Brevo's one-click unsubscribe link ({{ unsubscribe }}).
 - Never invent facts. Every number in a story must appear in its source article. Every story links to its source.
 - Never copy photos from news articles. Use only our generated cards and our own meme templates.
 - Arabic is the default language. Arabic pages and emails use dir="rtl" lang="ar".
-- Never commit secrets. Settings come from .env (agent) and wrangler secrets (site).
+- Never commit secrets. Settings come from .env.
 - No sector-specific words in agent/newsinsimple/ or agent/prompts/: they belong in agent/sectors/<id>/.
 
 ## Stack
 - agent/: Python 3.12, uv, feedparser, trafilatura, httpx, Pillow, arabic-reshaper, python-bidi, Jinja2, FastAPI + HTMX (review app), SQLite at data/pipeline.db
 - Local AI: Ollama, model from OLLAMA_MODEL (default qwen3:14b); headline triage uses TRIAGE_MODEL (qwen3:8b, faster; empty means OLLAMA_MODEL). Every call sends "think": false
-- site/: Astro + TypeScript on Cloudflare Workers (static assets + API routes), Cloudflare D1 for subscribers and their per-sector subscriptions, self-hosted IBM Plex Sans Arabic (no Google Fonts), free *.workers.dev address until launch, Turnstile on signup, Cloudflare Web Analytics
-- Email: Brevo API (free plan: 300 emails a day, enforced by DAILY_CAP)
-- CI: GitHub Actions (ruff + pytest for agent, astro check + build for site, deploy on main)
+- Email: Brevo, by hand (paste the copy kit into a campaign; free plan: 300 emails a day)
+- site/ (PARKED: kept in the repo, tested in CI, not deployed): Astro + TypeScript on Cloudflare Workers, D1 subscribers and per-sector subscriptions, self-hosted IBM Plex Sans Arabic, Turnstile, Web Analytics
+- CI: GitHub Actions (ruff + pytest for agent; npm test, astro check + build for the parked site). No deploy job
 
 ## Layout
-- agent/newsinsimple/ (the engine, same for every sector): sector.py, topic.py, sources.py, fetch.py, rank.py, fulltext.py, ollama.py, write.py, checks.py, brand.py, keynumber.py, cards.py, build_email.py, review_app.py, publish.py, send.py, db.py, config.py, doctor.py, sector_check.py
+- agent/newsinsimple/ (the engine, same for every sector): sector.py, topic.py, sources.py, fetch.py, rank.py, fulltext.py, ollama.py, write.py, checks.py, brand.py, keynumber.py, cards.py, build_email.py, review_app.py, db.py, config.py, doctor.py, sector_check.py, mishwar.py (puzzle grid and images), kit.py (make kit)
 - agent/prompts/ (shared templates with {{placeholders}}): rank.txt, triage.txt, same_story.txt, country_check.txt, write_ar.txt, write_en.txt, headline_short.txt, proofread_ar.txt, crosslang.txt, intro_meme.txt, factcheck.txt, style_ar.md (shared rules), style_en.md
-- agent/sectors/<id>/ (one sector pack): sector.yaml, sources.yaml, prompts/, brand.yaml, memes/, style_ar.md, style_en.md
+- agent/sectors/<id>/ (one sector pack): sector.yaml, sources.yaml, prompts/, brand.yaml, memes/, puzzle/start.png (optional Mishwar start marker; cars draws a car with puzzle/draw.py), style_ar.md, style_en.md
 - agent/sectors/_template/: blank, commented pack copied by make new-sector; agent/sectors/default.txt: default sector id
 - agent/outlets.yaml: country of news outlets, and under domains: the display names (name_ar, name_en) of each outlet by web domain (shared by all sectors). Story source names come only from here; a missing domain fails the source check
 - agent/scripts/: test_sources.py (make sources), migrate_to_sectors.py (one-off move of pre-sector data)
-- agent/templates/: _email_base.html.j2 (shared layout; @font-face loads SITE_URL/fonts/*.woff2 ahead of the stack 'IBM Plex Sans Arabic', Tahoma, Arial), email_ar.html.j2, email_en.html.j2 (words only)
+- agent/templates/: _email_base.html.j2 (shared layout; with a SITE_URL, @font-face loads SITE_URL/fonts/*.woff2 ahead of the stack 'IBM Plex Sans Arabic', Tahoma, Arial; the kit has no SITE_URL, so no web font, no web links, and the puzzle is an image), email_ar.html.j2, email_en.html.j2 (words only, also used for the kit's labels and footer line), kit.md.j2 (one language of the copy kit)
 - agent/assets/fonts/: IBM Plex Sans Arabic (OFL), used for Arabic and English on cards and memes
-- site/src/content/issues/<sector>/{ar,en}/<slug>.md and site/public/issues/<sector>/<slug>/: published issues; pages under /<lang>/<sector>/ (e.g. /ar/cars/issues/<slug>), /ar and /en list the sectors
-- site/scripts/sectors.mjs: builds src/generated/sectors.json (git-ignored) from agent/sectors/*/sector.yaml and brand.yaml (skips _template) on every astro command; the site never hard-codes a sector or newsletter name
-- site/src/pages/[lang]/: index (sector list + subscribe), subscribe, privacy, confirmed, unsubscribed; [sector]/index (latest issue + subscribe), [sector]/issues/ (archive, [slug]), [sector]/mishwar/[slug]. sitemap.xml.ts, robots.txt.ts
-- site/src/pages/api/: subscribe (POST), confirm (GET), unsubscribe (GET one click, POST RFC 8058), subscribers (GET, Bearer SUBSCRIBERS_API_TOKEN, ?sector= required). Code in site/src/lib/server/ (db.ts, email.ts, turnstile.ts, validate.ts)
-- site/src/lib/mishwar.ts: the puzzle generator and rules (seed "<sector>:<slug>", solution route first, then 6 checkpoints); tests in *.test.ts run with npm test (node --test)
-- site/public/fonts/: IBM Plex Sans Arabic WOFF2 (Regular, SemiBold, Bold) + OFL.txt, served with a 1-year immutable cache and CORS * (site/public/_headers)
-- site/migrations/: D1 SQL migrations. 0001: subscribers (id, email unique, created_at, signup_source) and subscriptions (id, subscriber_id, sector, lang ar/en/both, status pending/active/unsubscribed/bounced, confirm_token, unsub_token, created_at, confirmed_at, unsubscribed_at; unique (subscriber_id, sector)). One person, many sectors, each confirmed and unsubscribed on its own
-- data/ (git-ignored): <sector>/pipeline.db, <sector>/output/<slug>/, backups/
+- data/ (git-ignored): <sector>/pipeline.db, <sector>/output/<slug>/, <sector>/kits/<slug>/, backups/
+- site/ (PARKED, not deployed; do not build on it unless asked):
+  - site/src/content/issues/<sector>/{ar,en}/<slug>.md and site/public/issues/<sector>/<slug>/: published issues; pages under /<lang>/<sector>/ (e.g. /ar/cars/issues/<slug>), /ar and /en list the sectors
+  - site/scripts/sectors.mjs: builds src/generated/sectors.json (git-ignored) from agent/sectors/*/sector.yaml and brand.yaml (skips _template) on every astro command; the site never hard-codes a sector or newsletter name
+  - site/src/pages/[lang]/: index (sector list + subscribe), subscribe, privacy, confirmed, unsubscribed; [sector]/index (latest issue + subscribe), [sector]/issues/ (archive, [slug]), [sector]/mishwar/[slug]. sitemap.xml.ts, robots.txt.ts
+  - site/src/pages/api/: subscribe (POST), confirm (GET), unsubscribe (GET one click, POST RFC 8058), subscribers (GET, Bearer SUBSCRIBERS_API_TOKEN, ?sector= required). Code in site/src/lib/server/ (db.ts, email.ts, turnstile.ts, validate.ts)
+  - site/src/lib/mishwar.ts: the puzzle generator and rules (seed "<sector>:<slug>", solution route first, then 6 checkpoints); tests in *.test.ts run with npm test (node --test)
+  - site/public/fonts/: IBM Plex Sans Arabic WOFF2 (Regular, SemiBold, Bold) + OFL.txt, served with a 1-year immutable cache and CORS * (site/public/_headers)
+  - site/migrations/: D1 SQL migrations. 0001: subscribers (id, email unique, created_at, signup_source) and subscriptions (id, subscriber_id, sector, lang ar/en/both, status pending/active/unsubscribed/bounced, confirm_token, unsub_token, created_at, confirmed_at, unsubscribed_at; unique (subscriber_id, sector)). One person, many sectors, each confirmed and unsubscribed on its own
+
 
 ## Sectors
 One engine runs any sector (cars now; later finance, AI and technology, and others). A new sector is a new folder, not a code change.
@@ -72,11 +75,10 @@ One engine runs any sector (cars now; later finance, AI and technology, and othe
 - make sources: check every feed of the active sector (WRITE=1 marks feeds with 0 items active: false)
 - make build: render cards (cards/<n>_<lang>.png), meme_<lang>.png, logo_<lang>.png and email_<lang>.html for the latest draft (SLUG=... for another); fails if an email is over 100 KB or an image has no alt. Empty SITE_URL builds with https://SITE_URL.invalid links (never send those)
 - make preview: build, then open preview_<lang>.html (same emails with local image paths) in the browser
-- make review: start the review app at http://127.0.0.1:8000
-- make send SLUG=YYYY-MM-DD (add TEST=1 to send only to TEST_RECIPIENTS)
-- make site-dev: migrate local D1, build, run the site + API with wrangler at http://127.0.0.1:8787 (site/.dev.vars; empty BREVO_API_KEY prints confirmation emails to the terminal instead of sending)
-- make site-deploy: build, apply D1 migrations remotely, wrangler deploy. Until launch the site is on https://naeb-news-in-simple.<account>.workers.dev (no custom domain or routes); CI deploys on push to main once the SITE_URL repo variable is set
-- make backup: export D1 subscribers and copy the sector's pipeline.db
+- make kit (SLUG=YYYY-MM-DD, default the latest draft): rebuild the images and write the copy kit to data/<sector>/kits/<slug>/: ar/ and en/ (card_1..3.png, meme.png, logo.png, mishwar.png, last_week_solution.png when there was a draft the week before, kit.md: subject, preview text, intro, stories, meme caption, puzzle text, footer line, each in its own block), email_ar.html and email_en.html (preview with images from the folders), ar.zip, en.zip, and next_week/ (this puzzle solved). Rebuilt from scratch each run; fails if an email is over 100 KB or an image has no alt
+- make review: start the review app at http://127.0.0.1:8000 (Phase 5; its "Export copy kit" button runs the same code as make kit)
+- make site-dev (parked): run the website + API locally with wrangler at http://127.0.0.1:8787. make site-deploy refuses while the site is parked
+- make backup: copy the sector's pipeline.db to data/backups/
 
 ## Conventions
 - Issue slug = the Sunday send date, YYYY-MM-DD. Issue numbers count up from 1.
@@ -90,10 +92,11 @@ One engine runs any sector (cars now; later finance, AI and technology, and othe
 - Meme: the model writes 3 caption options and rates them; the funniest is picked, all are kept in content.json.
 - Output: data/<sector>/output/<slug>/content.json (both editions + check results) and report.md
 - Python: type hints, ruff formatting, small functions, pytest for every checker. Mock Ollama in tests.
-- TypeScript: strict mode. Keep pages static; API routes only under /api.
+- TypeScript (parked site): strict mode. Keep pages static; API routes only under /api.
 - Prompts live in agent/prompts/ as text files, never hard-coded in Python.
 - Emails: table layout, max 600px, under 100 KB, alt text on every image.
-- Commit messages: short imperative ("Add rank step"). Approve commits as "Issue <n>: <slug>".
+- Mishwar: 6x6 grid seeded by "<sector>:<slug>" (mishwar.py; same grid as the parked site's src/lib/mishwar.ts, checked by a test). The solution route is built first, then the start, the flag and 6 numbered checkpoints are placed on it. The kit shows the unsolved grid; the next week's kit shows it solved.
+- Commit messages: short imperative ("Add rank step").
 
 ## Launch checklist (short)
-Domain on Cloudflare with HTTPS; SPF, DKIM and DMARC set for the sending domain in Brevo; all secrets set (BREVO_API_KEY, TURNSTILE_SECRET, SUBSCRIBERS_API_TOKEN, CLOUDFLARE_API_TOKEN); review app bound to 127.0.0.1; unsubscribe works in one click; privacy page live; Web Analytics on; weekly make backup; mail-tester score 9/10 or better.
+Sending domain verified in Brevo with SPF, DKIM and DMARC; a Brevo double opt-in signup form and list per sector and language; the Brevo template footer has the unsubscribe link and the sender's address; a privacy note on the signup form; review app bound to 127.0.0.1; weekly make backup; mail-tester score 9/10 or better.

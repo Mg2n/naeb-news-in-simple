@@ -8,7 +8,8 @@ colors:
 # Card background pattern: road_lines, dots or none.
 pattern: road_lines
 
-# The puzzle box at the end of each email (button links to SITE_URL/<lang>/<sector>/mishwar/<slug>).
+# The puzzle box at the end of each email. In the copy kit it shows the Mishwar image under the teaser
+# (button_* is only for the parked website).
 puzzle:
   name_ar: مشوار
   name_en: Mishwar
