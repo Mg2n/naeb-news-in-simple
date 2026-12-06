@@ -449,3 +449,76 @@ def test_logo_card(cars: Sector) -> None:
             assert rgb.getpixel((x, 220)) == brand.rgb("background")
     md = (kit.build_kit(cars, out, c) / "en" / "kit.md").read_text("utf-8")
     assert "Logo: Acme Motor Company, public domain, via Wikimedia Commons" in md
+
+
+# ---------- model years ----------
+
+
+def test_years_from_story_title_and_categories() -> None:
+    story = {"headline": "Acme recalls 3,700 cars", "body": "Roadster from 2024 and 2025 models."}
+    assert photos.story_years(story) == (2024, 2025)
+    assert photos.story_years({"headline": "No year", "body": "3,700 cars, 12345"}) == ()
+    assert photos.photo_years("2024 Acme Roadster IMG 5295", ["Taken in 2019"]) == {2024}
+    assert photos.photo_years("Acme Roadster", ["Acme Roadster (2018)", "Show 2019"]) == {
+        2018,
+        2019,
+    }
+    assert photos.photo_years("Acme Roadster IMG_12024", []) == set()
+
+
+@pytest.mark.parametrize(
+    "years,wanted,gen",
+    [
+        ({2024}, (2024, 2025), photos.CURRENT),
+        ({2026}, (2024, 2025), photos.CURRENT),  # a later year is fine
+        ({2018, 2024}, (2024,), photos.CURRENT),
+        ({2018}, (2024, 2025), photos.OLDER),
+        (set(), (2024,), photos.UNKNOWN),
+        ({2018}, (), photos.UNKNOWN),
+    ],
+)
+def test_generation(years: set[int], wanted: tuple[int, ...], gen: int) -> None:
+    assert photos.generation(years, wanted) == gen
+
+
+def test_older_generation_photos_rank_last_and_are_marked() -> None:
+    pages = [
+        commons_page("Acme Roadster show 2018", index=1),
+        commons_page("Acme Roadster red", index=2),
+        commons_page("Acme Roadster", categories="Acme Roadster (2025)", index=3),
+    ]
+    found = photos.commons_search(client_for(pages), "Acme Roadster", years=(2024, 2025))
+    assert [f["title"] for f in found] == [
+        "Acme_Roadster.jpg",
+        "Acme_Roadster_red.jpg",
+        "Acme_Roadster_show_2018.jpg",
+    ]
+    assert [f["older_generation"] for f in found] == [False, False, True]
+    # Without model years, nothing is marked and the search order stands.
+    plain = photos.commons_search(client_for(pages), "Acme Roadster")
+    assert plain[0]["title"] == "Acme_Roadster_show_2018.jpg"
+    assert not any(f["older_generation"] for f in plain)
+
+
+def test_run_keeps_older_photos_with_a_label(cars: Sector) -> None:
+    out, c = draft(cars)
+    c["en"]["stories"][0]["body"] = "The Acme Roadster from 2024 and 2025 models is recalled."
+    c["en"]["stories"][1]["body"] = "Fines rise in 2025."
+    llm = FakeLLM([{"subject": "Acme Roadster", "company": "Acme"}, {"subject": "Doha traffic"}])
+    pages = [
+        commons_page("Acme Roadster 2019", index=1),
+        commons_page("Acme Roadster 2024", index=2),
+        commons_page("Doha traffic 2010", index=3),
+    ]
+    data = photos.run(cars, out, c, llm=llm, client=client_for(pages), only=1)
+    entry = data["stories"]["1"]
+    assert entry["model_years"] == [2024, 2025]
+    assert [(x["title"], x["older_generation"]) for x in entry["candidates"]] == [
+        ("Acme_Roadster_2024.jpg", False),
+        ("Acme_Roadster_2019.jpg", True),
+    ]
+    assert entry["chosen"] == 0
+    # Not a brand or model story: years are not model years.
+    data = photos.run(cars, out, c, llm=llm, client=client_for(pages), only=2)
+    assert data["stories"]["2"]["model_years"] == []
+    assert not data["stories"]["2"]["candidates"][0]["older_generation"]

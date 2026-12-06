@@ -91,6 +91,7 @@ class Subject:
     brand: str = ""  # a press_sites.yaml brand, or ""
     company: str = ""  # the brand behind a brand or model subject (for its logo), or ""
     country: str = ""
+    years: tuple[int, ...] = ()  # model years the story names (brand or model subjects only)
 
 
 @dataclass
@@ -108,6 +109,7 @@ class Candidate:
     height: int
     kind: str = "photo"  # "photo" or "logo"
     title: str = ""
+    older_generation: bool = False  # its title/categories show only years before the story's
 
 
 @dataclass(frozen=True)
@@ -417,10 +419,37 @@ def commons_logos(client: httpx.Client, company: str, limit: int = 20) -> list[d
     return sorted(found, key=lambda f: f["rank"])
 
 
-def commons_search(client: httpx.Client, subject: str, limit: int = 30) -> list[dict[str, Any]]:
+YEAR = re.compile(r"(?<!\d)(19[5-9]\d|20\d\d)(?!\d)")
+CURRENT, UNKNOWN, OLDER = 0, 1, 2  # how a photo's years compare with the story's model years
+
+
+def story_years(story_en: dict[str, Any]) -> tuple[int, ...]:
+    """The years a story names (model years in a story about a brand or model)."""
+    text = f"{story_en.get('headline', '')} {story_en.get('body', '')}"
+    return tuple(sorted({int(y) for y in YEAR.findall(text)}))
+
+
+def photo_years(title: str, categories: list[str]) -> set[int]:
+    """The years a Commons file shows: from its title, else from its categories."""
+    years = {int(y) for y in YEAR.findall(title)}
+    return years or {int(y) for c in categories for y in YEAR.findall(c)}
+
+
+def generation(years: set[int], wanted: tuple[int, ...]) -> int:
+    """CURRENT when the photo shows one of the story's years or a later one, OLDER when it
+    shows only earlier years, UNKNOWN when either side names no year."""
+    if not wanted or not years:
+        return UNKNOWN
+    return CURRENT if max(years) >= min(wanted) else OLDER
+
+
+def commons_search(
+    client: httpx.Client, subject: str, limit: int = 30, years: tuple[int, ...] = ()
+) -> list[dict[str, Any]]:
     """Commons files for a subject: free licence, >= MIN_WIDTH, landscape, and a title or one
-    category naming every word of the subject. Best first: subject in the title, then JPEG
-    photos, then search rank."""
+    category naming every word of the subject. Best first: when the story names model years,
+    photos showing one of them or a later year, then photos with no year, then older ones
+    (kept, marked older_generation); then subject in the title, JPEG photos, search rank."""
     search = f"{subject} filetype:bitmap filew:>{MIN_WIDTH - 1}"
     found = []
     for page in _commons_pages(client, search, limit, SAVE_WIDTH):
@@ -442,7 +471,9 @@ def commons_search(client: httpx.Client, subject: str, limit: int = 30) -> list[
         if (author := _author(meta, lic)) is None:
             continue  # CC BY needs a name to credit
         item = _commons_item(page, lic, author)
-        item["rank"] = (not in_title, info.get("mime") != "image/jpeg", page.get("index", 0))
+        gen = generation(photo_years(title, categories), years)
+        item["older_generation"] = gen == OLDER
+        item["rank"] = (gen, not in_title, info.get("mime") != "image/jpeg", page.get("index", 0))
         found.append(item)
     return sorted(found, key=lambda f: f["rank"])
 
@@ -576,12 +607,13 @@ def find_candidates(
             Candidate(file=name, origin=origin, source_url=item["source_url"], image_url=url,
                       author=author, licence=licence, licence_url=item.get("licence_url", ""),
                       credit_ar=credits["ar"], credit_en=credits["en"], width=w, height=h,
-                      title=item.get("title", ""))
+                      title=item.get("title", ""),
+                      older_generation=bool(item.get("older_generation")))
         )  # fmt: skip
 
     try:
         checked = 0
-        for item in commons_search(client, subj.subject):
+        for item in commons_search(client, subj.subject, years=subj.years):
             if len(cands) >= MAX_CANDIDATES or checked >= MAX_CHECKS:
                 break
             checked += 1
@@ -668,9 +700,10 @@ def run(
             old.unlink()
         subj = ask_subject(llm, sector, story, brands)
         site = find_press_site(sites, subj.brand) if subj.brand else None
-        subj = Subject(subj.subject, site.brand if site else "", subj.company, subj.country)
-        log.info("Story %d: subject %r, brand %r, company %r, country %r",
-                 n, subj.subject, subj.brand, subj.company, subj.country)  # fmt: skip
+        years = story_years(story) if subj.company else ()
+        subj = Subject(subj.subject, site.brand if site else "", subj.company, subj.country, years)
+        log.info("Story %d: subject %r, brand %r, company %r, country %r, years %s",
+                 n, subj.subject, subj.brand, subj.company, subj.country, list(years))  # fmt: skip
         cands = find_candidates(client, llm, sector, story["headline"], subj,
                                 story["source_url"], sites, folder, n)  # fmt: skip
         data["stories"][str(n)] = {
@@ -678,6 +711,7 @@ def run(
             "brand": subj.brand,
             "company": subj.company,
             "country": subj.country,
+            "model_years": list(subj.years),
             "story_url": story["source_url"],
             "candidates": [asdict(c) for c in cands],
             "chosen": 0 if cands else None,
@@ -714,6 +748,7 @@ def print_candidates(data: dict[str, Any]) -> None:
             mark = "*" if entry["chosen"] == i else " "
             size = f"{c['width']}x{c['height']}"
             kind = " LOGO" if c.get("kind") == "logo" else ""
+            kind += " OLDER GENERATION" if c.get("older_generation") else ""
             print(f" {mark}{i + 1}. {c['file']}  {size}  {c['origin']}{kind}  {c['licence']}")
             print(f"     {c['source_url']}")
             print(f"     {c['credit_en']}  |  {c['credit_ar']}")
