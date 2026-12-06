@@ -3,6 +3,10 @@
     python -m newsinsimple.write                 # write this week's picks (after make rank)
     python -m newsinsimple.write --pipeline      # make draft: fetch, rank, write and check
     python -m newsinsimple.write --week 2026-11-29 --sector ID
+    python -m newsinsimple.write --story 3           # rewrite story 3, keep 1 and 2
+
+Exit 0 when the draft was produced, even when checks fail ("Draft ready: N failures to
+review"); non-zero when a step crashes or there is nothing to draft.
 
 Each language is written from the article's facts with its own prompt (prompts/write_ar.txt,
 write_en.txt), never translated from the other. A reply that breaks a rule the code can see
@@ -44,6 +48,7 @@ from newsinsimple.checks import (
     Written,
     count_words,
     crosslang,
+    domains_in,
     factcheck,
     local_problems,
     numbers_in,
@@ -516,10 +521,55 @@ def _compare(
         return None
 
 
+def missing_domains(results: dict[str, WriteResult], article: str) -> dict[str, set[str]]:
+    """By language: the article's web addresses that the other edition names and this one
+    leaves out (so the reader of each language gets the same link)."""
+    known = domains_in(article)
+    named = {
+        lang: domains_in(f"{r.written.headline} {r.written.body}") & known
+        for lang, r in results.items()
+    }
+    return {lang: (named["en" if lang == "ar" else "ar"] - named[lang]) for lang in results}
+
+
+def keep_domains(
+    llm: LLM, prompts: Prompts, pick: Pick, results: dict[str, WriteResult]
+) -> dict[str, WriteResult]:
+    """Rewrite an edition once when it leaves out a web address the other one names."""
+    results = dict(results)
+    for lang, domains in missing_domains(results, pick.facts).items():
+        if not domains:
+            continue
+        log.info("Story %r (%s): adding %s", pick.title[:50], lang, sorted(domains))
+        need = [
+            f"The article gives the website {d} and the other edition names it: keep it in "
+            "the body, written exactly as the article does (Latin letters are fine for a "
+            "website)."
+            for d in sorted(domains)
+        ]
+        fb = feedback_text(results[lang].written, need)
+        fixed = write_story(llm, prompts.write[lang], pick, lang, feedback=fb)
+        if not missing_domains({**results, lang: fixed}, pick.facts)[lang]:
+            results[lang] = replace(fixed, attempts=results[lang].attempts + fixed.attempts)
+    return results
+
+
+def keep_pair(llm: LLM, prompts: Prompts, pick: Pick, previous: dict[str, dict[str, Any]]) -> Pair:
+    """A story kept from the previous draft (--story rewrites another one): no rewriting,
+    but its factcheck and comparison run again so the report is complete."""
+    results = {}
+    for lang in LANGS:
+        w = Written(previous[lang]["headline"], previous[lang]["body"], "")
+        claims = _factcheck(llm, prompts.write[lang], w, pick)
+        results[lang] = WriteResult(w, 0, [], claims)
+    return Pair(results, _compare(llm, prompts.crosslang, results, pick), [], Proofread({}, {}, {}))
+
+
 def write_pair(llm: LLM, prompts: Prompts, pick: Pick) -> Pair:
     """Both editions of one story: write each from the article, proofread the Arabic, compare
     the two fact by fact, and rewrite the version the article contradicts."""
     results = {lang: write_story(llm, prompts.write[lang], pick, lang) for lang in LANGS}
+    results = keep_domains(llm, prompts, pick, results)
     results["ar"], pr = _proofread_story(llm, prompts.proofread, results["ar"])
     mismatches = _compare(llm, prompts.crosslang, results, pick)
     first = list(mismatches or [])
@@ -542,6 +592,32 @@ def write_pair(llm: LLM, prompts: Prompts, pick: Pick) -> Pair:
             results[lang] = fixed
         mismatches = _compare(llm, prompts.crosslang, results, pick)
     return Pair(results, mismatches, first, pr)
+
+
+def intro_meme_from_content(content: dict[str, Any]) -> IntroMeme | None:
+    ar, en = content.get("ar") or {}, content.get("en") or {}
+    if not ar.get("intro") or not ar.get("meme") or not en.get("meme"):
+        return None
+    options = tuple(
+        MemeOption(o["template"], o.get("idea", ""), o["en"], o["ar"], int(o.get("funny", 1)))
+        for o in content.get("meme_options") or []
+    )
+    chosen = next(
+        (i for i, o in enumerate(content.get("meme_options") or []) if o.get("picked")), 0
+    )
+
+    def cap(m: dict[str, str]) -> dict[str, str]:
+        return {"top_text": m.get("top_text", ""), "bottom_text": m.get("bottom_text", "")}
+
+    return IntroMeme(
+        ar["intro"],
+        en["intro"],
+        ar["meme"].get("template", ""),
+        cap(ar["meme"]),
+        cap(en["meme"]),
+        options,
+        chosen,
+    )
 
 
 # ---------- the issue in the database ----------
@@ -792,7 +868,11 @@ def write_issue(
     timer: Timer,
     llm: LLM | None = None,
     status_of: Callable[..., Any] | None = None,
+    only: int | None = None,
 ) -> int:
+    """Write the issue and save the draft. Returns 0 when the draft was produced, even with
+    check failures (they are reviewed in the review app); 1 when there is nothing to write.
+    With `only`, rewrite just that story and keep the others from the previous draft."""
     settings = load_settings()
     tz = ZoneInfo(settings.timezone)
     window = week_window(week, datetime.now(tz), tz)
@@ -805,6 +885,11 @@ def write_issue(
         if not picks:
             log.error("No picks for issue %s. Run make rank SECTOR=%s first.", slug, sector.id)
             return 1
+        previous: dict[str, Any] | None = None
+        if only is not None:
+            previous = load_previous(sector.output_dir / slug, picks, only)
+            if previous is None:
+                return 1
         issue_id, number = upsert_issue(conn, slug)
         conn.commit()
         log.info("Issue %d (%s): writing %d stories with %s", number, slug, len(picks), model)
@@ -832,7 +917,11 @@ def write_issue(
         pairs: dict[int, Pair] = {}
         stories: list[StoryDraft] = []
         for pos, pick in enumerate(picks, 1):
-            pair = pairs[pos] = write_pair(llm, prompts, pick)
+            if previous is not None and pos != only:
+                kept = {lang: previous[lang]["stories"][pos - 1] for lang in LANGS}
+                pair = pairs[pos] = keep_pair(llm, prompts, pick, kept)
+            else:
+                pair = pairs[pos] = write_pair(llm, prompts, pick)
             for lang in LANGS:
                 attempts[(pos, lang)] = pair.results[lang]
             outlet = outlet_for_url(pick.url, outlets)
@@ -862,15 +951,16 @@ def write_issue(
             log.info("Wrote story %d: %s", pos, stories[-1].en.headline)
         timer.lap("write, factcheck, proofread, compare")
 
-        try:
-            im: IntroMeme | None = write_intro_meme(
-                llm, load_prompt("intro_meme.txt", sector), stories, sector
-            )
-        except InvalidReply as e:
-            log.warning("Intro and meme failed: %s", e)
-            im = None
+        im: IntroMeme | None = None
+        if previous is not None:
+            im = intro_meme_from_content(previous)
+        else:
+            try:
+                im = write_intro_meme(llm, load_prompt("intro_meme.txt", sector), stories, sector)
+            except InvalidReply as e:
+                log.warning("Intro and meme failed: %s", e)
         intro_pr = None
-        if im:
+        if im and previous is None:
             intro_pr = proofread_ar(
                 llm,
                 prompts.proofread,
@@ -929,7 +1019,24 @@ def write_issue(
     )
     (out_dir / "report.md").write_text(report, encoding="utf-8")
     print_summary(rep, out_dir)
-    return 0 if rep.ok else 1
+    return 0
+
+
+def load_previous(out_dir: Path, picks: Sequence[Pick], only: int) -> dict[str, Any] | None:
+    """The previous draft's content.json, for --story. None (logged) when it cannot be used."""
+    path = out_dir / "content.json"
+    if not 1 <= only <= len(picks):
+        log.error("--story must be 1 to %d", len(picks))
+        return None
+    if not path.exists():
+        log.error("No previous draft at %s: run make write first.", path)
+        return None
+    content = json.loads(path.read_text(encoding="utf-8"))
+    ids = [s.get("article_id") for s in content.get("en", {}).get("stories", [])]
+    if ids != [p.article_id for p in picks]:
+        log.error("The picks changed since the previous draft: run make write for all stories.")
+        return None
+    return content
 
 
 def print_summary(rep: CheckReport, out_dir: Path) -> None:
@@ -941,10 +1048,12 @@ def print_summary(rep: CheckReport, out_dir: Path) -> None:
     for f in rep.warnings:
         print(f"  WARN  {f.line()}")
     print(f"\nWrote {out_dir / 'content.json'}\n      {out_dir / 'report.md'}")
+    print(f"\nDraft ready: {len(rep.failures)} failures to review")
 
 
 def run_pipeline(sector: Sector, week: str | None) -> int:
-    """make draft: fetch, rank, write and check, with the time of each step."""
+    """make draft: fetch, rank, write and check, with the time of each step. 0 when the draft
+    was produced (check failures included); non-zero when a step finds nothing to work on."""
     timer = Timer()
     code = fetch.run(week, sector)
     timer.lap("fetch")
@@ -972,6 +1081,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--week", help="issue Sunday, YYYY-MM-DD (default: this week)")
     ap.add_argument("--sector", help="sector id (default: SECTOR from .env)")
     ap.add_argument("--pipeline", action="store_true", help="run fetch and rank first (make draft)")
+    ap.add_argument("--story", type=int, help="rewrite only this story (1-3), keep the others")
     args = ap.parse_args(argv)
     logging.basicConfig(
         level=logging.INFO,
@@ -984,7 +1094,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.pipeline:
             return run_pipeline(sector, args.week or None)
         timer = Timer()
-        code = write_issue(sector, args.week or None, timer)
+        code = write_issue(sector, args.week or None, timer, only=args.story)
         print_draft_times(timer)
         return code
     except (SectorError, ValueError, IssueLocked) as e:

@@ -454,3 +454,19 @@ def test_crosslang_drops_neither_except_and_or() -> None:
     data = {"mismatches": [m("who", "neither"), m("and_or", "neither"), m("who", "en")]}
     found = parse_crosslang(data, "سانتافي وأيونيك", "Santa Fe models")
     assert [(f.aspect, f.correct) for f in found] == [("and_or", "neither"), ("who", "en")]
+
+
+# ---------- web addresses ----------
+
+
+def test_domains_in_arabic_are_not_english() -> None:
+    from newsinsimple.checks import domains_in, is_domain, latin_share
+
+    text = "تحقق من رقم الهيكل عبر موقع Recalls.sa أو https://www.mc.gov.sa/ar قبل زيارة الوكيل"
+    assert english_sentences(text) == []
+    assert latin_share(text) == 0.0
+    assert domains_in(text) == {"recalls.sa", "mc.gov.sa"}
+    assert is_domain("(Recalls.sa).") and not is_domain("Model.S") and not is_domain("e.g.")
+    assert domains_in("Model 3.16 dirhams, e.g. Tesla") == set()
+    w = Written("استدعاء", "تحقق عبر موقع Recalls.sa من سيارتك", "")
+    assert local_problems(w, "ar", "Recalls.sa") == []

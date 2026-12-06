@@ -416,3 +416,81 @@ def test_write_pair_rewrites_the_wrong_language(cars: Sector) -> None:
     assert pair.mismatches == [] and len(pair.first_mismatches) == 1
     assert "The article says: 'a fine of up to 50,000 Qatari riyals, or both'" in llm.prompts[4]
     assert not llm.replies
+
+
+def test_missing_website_is_added_to_the_other_edition(cars: Sector) -> None:
+    from newsinsimple.checks import Written
+    from newsinsimple.write import Prompts, WriteResult, keep_domains
+
+    pick = replace_pick(text="Owners can check their car on Recalls.sa before visiting a dealer.")
+    prompts = Prompts(
+        write={lang: WritePrompts(f"WRITE {lang} {{{{feedback}}}}") for lang in ("ar", "en")},
+        proofread="",
+        crosslang="",
+    )
+    results = {
+        "ar": WriteResult(Written("استدعاء", "تحقق من سيارتك عبر الموقع الرسمي", ""), 1, []),
+        "en": WriteResult(Written("Recall", "Check your car on Recalls.sa.", ""), 1, []),
+    }
+    llm = QueueLLM(written("استدعاء", "تحقق من سيارتك عبر موقع Recalls.sa"))
+    out = keep_domains(llm, prompts, pick, results)
+    assert "Recalls.sa" in out["ar"].written.body and out["ar"].attempts == 2
+    assert "The article gives the website recalls.sa" in llm.prompts[0]
+    assert out["en"] is results["en"]
+
+
+def replace_pick(**kw: Any) -> Pick:
+    from dataclasses import replace
+
+    return replace(PICK, **kw)
+
+
+def test_draft_with_failures_still_exits_0(
+    cars: Sector, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("TIMEZONE", "Asia/Riyadh")
+    week = "2026-11-29"
+    with connect(cars.db_path) as conn:
+        seed(conn, week)
+    code = write_issue(
+        cars, week, Timer(), llm=RoutingLLM(), status_of=lambda url: LinkStatus(404, url)
+    )
+    assert code == 0
+    assert "Draft ready: 3 failures to review" in capsys.readouterr().out
+
+
+def test_no_picks_exits_non_zero(cars: Sector) -> None:
+    assert write_issue(cars, "2026-11-29", Timer(), llm=RoutingLLM()) == 1
+
+
+def test_story_option_rewrites_one_story_and_keeps_the_rest(
+    cars: Sector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TIMEZONE", "Asia/Riyadh")
+    week = "2026-11-29"
+    with connect(cars.db_path) as conn:
+        seed(conn, week)
+    ok = {"status_of": lambda url: LinkStatus(200, url)}
+    assert write_issue(cars, week, Timer(), llm=RoutingLLM(), **ok) == 0
+    path = cars.output_dir / week / "content.json"
+    content = json.loads(path.read_text("utf-8"))
+    for lang in ("ar", "en"):
+        for st in content[lang]["stories"]:
+            st["headline"] = f"Kept {st['position']}" if lang == "en" else f"محفوظ {st['position']}"
+    content["en"]["intro"] = "Kept intro"
+    path.write_text(json.dumps(content, ensure_ascii=False), "utf-8")
+
+    assert write_issue(cars, week, Timer(), llm=RoutingLLM(), only=2, **ok) == 0
+    after = json.loads(path.read_text("utf-8"))
+    assert [st["headline"] for st in after["en"]["stories"]] == [
+        "Kept 1",
+        "Headline here",
+        "Kept 3",
+    ]
+    assert [st["headline"] for st in after["ar"]["stories"]] == [
+        "محفوظ 1",
+        "عنوان الخبر",
+        "محفوظ 3",
+    ]
+    assert after["en"]["intro"] == "Kept intro"
+    assert write_issue(cars, week, Timer(), llm=RoutingLLM(), only=4, **ok) == 1

@@ -172,6 +172,30 @@ ENGLISH_FUNCTION_WORDS = frozenset(
 )
 
 
+_DOMAIN = re.compile(
+    r"^(?:https?://)?(?:www\.)?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?:/\S*)?$"
+)
+_DOMAIN_IN_TEXT = re.compile(
+    r"(?<![\w@.])(?:https?://)?(?:www\.)?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}"
+    r"(?:/[^\s\u0600-\u06FF]*)?(?![\w.]*\w)"
+)
+
+
+def is_domain(token: str) -> bool:
+    """A web address or domain such as Recalls.sa or https://example.com/x."""
+    return bool(_DOMAIN.match(_EDGE_PUNCT.sub("", token)))
+
+
+def domains_in(text: str) -> set[str]:
+    """Domains named in a text, lowercased, without http:// and www. (recalls.sa)."""
+    out = set()
+    for m in _DOMAIN_IN_TEXT.finditer(text):
+        d = re.sub(r"^(?:https?://)?(?:www\.)?", "", m.group(0).lower()).split("/")[0]
+        if "." in d and not d.replace(".", "").isdigit():
+            out.add(d.rstrip("."))
+    return out
+
+
 def count_words(text: str) -> int:
     """Words separated by spaces; a token of punctuation only (like ، or -) is not a word.
     Arabic prefixes and suffixes are part of their word (والكتاب is one word)."""
@@ -181,11 +205,12 @@ def count_words(text: str) -> int:
 def english_sentences(text: str) -> list[str]:
     """Runs of Latin-script words in an Arabic text that read like English sentences rather
     than names: 4+ Latin words with an English function word (the, is, of ...), or 6+ in a row.
-    Numbers inside a run (Model 3) do not break it."""
+    Numbers inside a run (Model 3) do not break it. Web addresses (Recalls.sa) are not English:
+    they are skipped."""
     runs: list[list[str]] = [[]]
     for tok in text.split():
         word = _EDGE_PUNCT.sub("", tok)
-        if not word:
+        if not word or is_domain(word):
             continue
         if _LATIN_LETTER.search(word) and not _ARABIC_LETTER.search(word):
             runs[-1].append(word)
@@ -203,7 +228,7 @@ def english_sentences(text: str) -> list[str]:
 
 
 def latin_share(text: str) -> float:
-    words = [t for t in text.split() if _WORD.search(t)]
+    words = [t for t in text.split() if _WORD.search(t) and not is_domain(t)]
     if not words:
         return 0.0
     latin = sum(1 for w in words if _LATIN_LETTER.search(w) and not _ARABIC_LETTER.search(w))

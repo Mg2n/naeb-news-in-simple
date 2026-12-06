@@ -8,6 +8,7 @@ WEEK ?=
 SLUG ?=
 TEST ?=
 ID ?=
+STORY ?=
 # Sector pack in agent/sectors/<id>/. Empty: SECTOR from .env, else agent/sectors/default.txt.
 SECTOR ?=
 SECTOR_ARG := $(if $(SECTOR),--sector $(SECTOR))
@@ -63,8 +64,8 @@ sector-check: ## Validate a sector pack, test its feeds, dry-run fetch: ID=<id>
 draft: ## Fetch, rank, write both editions and run the checks (WEEK=YYYY-MM-DD)
 	$(AGENT) python -m newsinsimple.write --pipeline $(WEEK_ARG) $(SECTOR_ARG)
 
-write: ## Write both editions and run the checks from this week's picks (no fetch/rank)
-	$(AGENT) python -m newsinsimple.write $(WEEK_ARG) $(SECTOR_ARG)
+write: ## Write both editions and run the checks from this week's picks (STORY=N: only that story)
+	$(AGENT) python -m newsinsimple.write $(WEEK_ARG) $(SECTOR_ARG) $(if $(STORY),--story $(STORY))
 
 # Later phases: they fail loudly until built.
 

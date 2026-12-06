@@ -61,7 +61,8 @@ One engine runs any sector (cars now; later finance, AI and technology, and othe
 - make doctor: show the active sector; check Python, Node, Ollama, model and env vars
 - make test: all tests
 - make fetch / make rank / make draft: run the pipeline (draft = fetch + rank + write + checks)
-- make write: write both editions and run the checks from the week's existing picks (add WEEK=YYYY-MM-DD, the issue's Sunday, to rerun a past week; SECTOR=<id> for another sector)
+- make write: write both editions and run the checks from the week's existing picks (STORY=N rewrites only story N and keeps the others from the previous draft)
+- Exit codes: make draft / make write exit 0 when a draft was produced, even with check failures (printed as "Draft ready: N failures to review"; the review app handles them). Non-zero only when a step crashes or there is nothing to draft (add WEEK=YYYY-MM-DD, the issue's Sunday, to rerun a past week; SECTOR=<id> for another sector)
 - make new-sector ID=<id> / make sector-check ID=<id>: create and check a sector pack
 - make sources: check every feed of the active sector (WRITE=1 marks feeds with 0 items active: false)
 - make build: render cards and both emails for the latest draft
@@ -74,6 +75,7 @@ One engine runs any sector (cars now; later finance, AI and technology, and othe
 - Issue slug = the Sunday send date, YYYY-MM-DD. Issue numbers count up from 1.
 - Each story: headline max 8 words, body max 60 words, one source link.
 - Writer: a reply that breaks a code-checkable rule or has a factcheck-flagged claim is rewritten (2 rewrites max); a headline still over 8 words gets prompts/headline_short.txt, then is a warning. Factcheck labels each claim new_fact or editor_explanation; only an unsupported new_fact fails. Then the Arabic gets a proofreading pass (grammar only; a change to numbers, Latin names or length is rejected), and crosslang.txt compares the two editions fact by fact (numbers, and/or, who, where, when): the version the article contradicts is rewritten once, and any mismatch left is a failure.
+- Web addresses (Recalls.sa) are allowed in Arabic text and are not counted as English; when one edition names a website from the article and the other leaves it out, the other is rewritten once.
 - Money: an amount outside Saudi stories names its currency's country (ريال قطري, UAE dirhams); a bare riyal means Saudi riyals. Checked in code.
 - Meme: the model writes 3 caption options and rates them; the funniest is picked, all are kept in content.json.
 - Output: data/<sector>/output/<slug>/content.json (both editions + check results) and report.md
