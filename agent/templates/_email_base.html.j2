@@ -1,0 +1,112 @@
+{#- Shared email layout. email_ar.html.j2 and email_en.html.j2 extend it and set the words.
+    Table layout, 600px max, inline styles, solid image backgrounds (dark-mode safe).
+    "start" is the reading side: right in Arabic, left in English. -#}
+{% set start = "right" if dir == "rtl" else "left" %}
+{% set end = "left" if dir == "rtl" else "right" %}
+<!DOCTYPE html>
+<html dir="{{ dir }}" lang="{{ lang }}" xmlns="http://www.w3.org/1999/xhtml">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="X-UA-Compatible" content="IE=edge">
+<meta name="color-scheme" content="light dark">
+<meta name="supported-color-schemes" content="light dark">
+<meta name="format-detection" content="telephone=no, date=no, address=no">
+<title>{{ name }} #{{ number }}</title>
+<style>
+  body { margin:0; padding:0; width:100% !important; background:{{ c.background }}; }
+  table { border-collapse:collapse; }
+  img { border:0; display:block; outline:none; text-decoration:none; height:auto; max-width:100%; }
+  a { color:{{ c.primary }}; }
+  @media (max-width:620px) {
+    .wrap { width:100% !important; }
+    .pad { padding-left:16px !important; padding-right:16px !important; }
+    .h2 { font-size:20px !important; }
+  }
+  @media (prefers-color-scheme: dark) {
+    body, .page { background:#121212 !important; }
+    .sheet { background:#1E1E1E !important; }
+    .ink { color:#F4EBDD !important; }
+    .muted { color:#BDB6AA !important; }
+    .link { color:#F4A66F !important; }
+  }
+  [data-ogsc] .sheet { background:#1E1E1E !important; }
+  [data-ogsc] .ink { color:#F4EBDD !important; }
+  [data-ogsc] .muted { color:#BDB6AA !important; }
+  [data-ogsc] .link { color:#F4A66F !important; }
+</style>
+</head>
+<body style="margin:0;padding:0;background:{{ c.background }};">
+{#- Preheader: the line inbox lists show after the subject. -#}
+<div style="display:none;max-height:0;overflow:hidden;mso-hide:all;font-size:1px;line-height:1px;color:{{ c.background }};">{{ intro }}</div>
+<table role="presentation" class="page" width="100%" cellpadding="0" cellspacing="0" border="0" dir="{{ dir }}" style="background:{{ c.background }};">
+<tr><td align="center" style="padding:24px 8px;">
+<table role="presentation" class="wrap" width="600" cellpadding="0" cellspacing="0" border="0" dir="{{ dir }}" style="width:600px;max-width:600px;">
+
+  {#- Header: logo and issue number -#}
+  <tr><td class="pad" bgcolor="{{ c.primary }}" style="background:{{ c.primary }};padding:20px 24px;border-radius:12px 12px 0 0;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" dir="{{ dir }}">
+      <tr>
+        <td align="{{ start }}" valign="middle">
+          <a href="{{ web_url }}" style="text-decoration:none;"><img src="{{ logo }}" width="240" height="56" alt="{{ name }}" style="width:240px;height:56px;"></a>
+        </td>
+        <td align="{{ end }}" valign="middle" style="font-family:{{ font }};font-size:13px;line-height:18px;color:{{ c.background }};">
+          {% block issue_label %}#{{ number }}{% endblock %}<br>{{ slug | longdate(lang) }}
+        </td>
+      </tr>
+    </table>
+  </td></tr>
+
+  {#- Intro -#}
+  <tr><td class="pad sheet ink" bgcolor="#FFFFFF" align="{{ start }}" style="background:#FFFFFF;padding:28px 24px 8px;font-family:{{ font }};font-size:18px;line-height:30px;color:{{ c.text }};text-align:{{ start }};">
+    {{ intro }}
+  </td></tr>
+
+  {#- Stories -#}
+  {% for s in stories %}
+  <tr><td class="pad sheet" bgcolor="#FFFFFF" style="background:#FFFFFF;padding:20px 24px 8px;">
+    <a href="{{ s.source_url }}" style="text-decoration:none;"><img src="{{ s.image }}" width="552" alt="{{ s.headline }}" style="width:100%;max-width:552px;border-radius:8px;"></a>
+    <h2 class="h2 ink" style="margin:18px 0 8px;font-family:{{ font }};font-size:22px;line-height:32px;font-weight:700;color:{{ c.text }};text-align:{{ start }};">
+      <span style="color:{{ c.accent }};">{{ s.position }}.</span> {{ s.headline }}
+    </h2>
+    <p class="ink" style="margin:0 0 10px;font-family:{{ font }};font-size:16px;line-height:28px;color:{{ c.text }};text-align:{{ start }};">{{ s.body }}</p>
+    <p class="muted" style="margin:0 0 12px;font-family:{{ font }};font-size:14px;line-height:22px;color:#5F5A52;text-align:{{ start }};">
+      {% block source_label %}{% endblock %}: <a class="link" href="{{ s.source_url }}" style="color:{{ c.primary }};font-weight:600;">{{ s.source_name }}</a>
+    </p>
+  </td></tr>
+  {% if not loop.last %}
+  <tr><td class="pad sheet" bgcolor="#FFFFFF" style="background:#FFFFFF;padding:4px 24px;"><div style="border-top:1px solid #E6DED0;font-size:0;line-height:0;">&nbsp;</div></td></tr>
+  {% endif %}
+  {% endfor %}
+
+  {#- Meme -#}
+  <tr><td class="pad sheet" bgcolor="#FFFFFF" style="background:#FFFFFF;padding:24px 24px 28px;">
+    <h2 class="h2 ink" style="margin:0 0 12px;font-family:{{ font }};font-size:20px;line-height:30px;font-weight:700;color:{{ c.text }};text-align:{{ start }};">{% block meme_title %}{% endblock %}</h2>
+    <img src="{{ meme.image }}" width="552" alt="{% block meme_alt %}{% endblock %}: {{ meme.top_text }} / {{ meme.bottom_text }}" style="width:100%;max-width:552px;border-radius:8px;">
+  </td></tr>
+
+  {#- Puzzle teaser -#}
+  <tr><td class="pad" bgcolor="{{ c.primary }}" align="center" style="background:{{ c.primary }};padding:28px 24px;text-align:center;">
+    <p style="margin:0 0 6px;font-family:{{ font }};font-size:24px;line-height:34px;font-weight:700;color:{{ c.background }};">{{ puzzle.name }}</p>
+    <p style="margin:0 0 18px;font-family:{{ font }};font-size:16px;line-height:26px;color:{{ c.background }};">{{ puzzle.teaser }}</p>
+    <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center">
+      <tr><td bgcolor="{{ c.accent }}" style="background:{{ c.accent }};border-radius:8px;">
+        <a href="{{ puzzle.url }}" style="display:inline-block;padding:12px 28px;font-family:{{ font }};font-size:17px;line-height:24px;font-weight:700;color:#FFFFFF;text-decoration:none;border-radius:8px;">{{ puzzle.button }}</a>
+      </td></tr>
+    </table>
+  </td></tr>
+
+  {#- Footer -#}
+  <tr><td class="pad" align="center" style="padding:24px 24px 8px;font-family:{{ font }};font-size:13px;line-height:22px;color:#5F5A52;text-align:center;">
+    <span class="muted">{% block footer_why %}{% endblock %}</span><br>
+    <a class="link" href="{{ web_url }}" style="color:{{ c.primary }};">{% block web_label %}{% endblock %}</a>
+    &nbsp;·&nbsp;
+    <a class="link" href="{{ unsubscribe_url }}" style="color:{{ c.primary }};">{% block unsub_label %}{% endblock %}</a><br>
+    <span class="muted">{% block made_by %}{% endblock %}</span>
+  </td></tr>
+
+</table>
+</td></tr>
+</table>
+</body>
+</html>

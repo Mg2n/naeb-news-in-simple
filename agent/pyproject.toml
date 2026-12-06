@@ -9,6 +9,10 @@ dependencies = [
     "pyyaml>=6.0",
     "feedparser>=6.0.14",
     "trafilatura>=2.4.0",
+    "pillow>=13.0.0",
+    "arabic-reshaper>=3.1.0",
+    "python-bidi>=0.6.12",
+    "jinja2>=3.1.6",
 ]
 
 [dependency-groups]

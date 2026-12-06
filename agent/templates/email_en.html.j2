@@ -1,0 +1,10 @@
+{#- English email (dir="ltr" lang="en"). Layout in _email_base.html.j2. -#}
+{% extends "_email_base.html.j2" %}
+{% block issue_label %}Issue {{ number }}{% endblock %}
+{% block source_label %}Source{% endblock %}
+{% block meme_title %}Meme of the week{% endblock %}
+{% block meme_alt %}Meme{% endblock %}
+{% block footer_why %}You get this email because you subscribed to {{ name }}.{% endblock %}
+{% block web_label %}Read this issue on the web{% endblock %}
+{% block unsub_label %}Unsubscribe{% endblock %}
+{% block made_by %}{{ name }} by NaebAI{% endblock %}

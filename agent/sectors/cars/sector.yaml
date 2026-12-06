@@ -67,5 +67,5 @@ score_weights:
   simplicity: 1
 max_non_gulf_picks: 2
 
-meme_templates: [traffic, showroom, fuel_station, desert_drive, parking]  # ids of images in memes/ (images added in Phase 3)
+meme_templates: [traffic, showroom, fuel_station, desert_drive, parking]  # memes/<id>.png, drawn by memes/draw.py
 puzzle_theme: Mishwar, a weekly route puzzle across Gulf roads, cities and landmarks

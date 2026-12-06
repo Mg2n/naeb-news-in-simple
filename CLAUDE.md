@@ -27,14 +27,14 @@ A free weekly newsletter and website that explains the week's 3 most important c
 - CI: GitHub Actions (ruff + pytest for agent, astro check + build for site, deploy on main)
 
 ## Layout
-- agent/newsinsimple/ (the engine, same for every sector): sector.py, topic.py, sources.py, fetch.py, rank.py, fulltext.py, ollama.py, write.py, checks.py, cards.py, build_email.py, review_app.py, publish.py, send.py, db.py, config.py, doctor.py, sector_check.py
+- agent/newsinsimple/ (the engine, same for every sector): sector.py, topic.py, sources.py, fetch.py, rank.py, fulltext.py, ollama.py, write.py, checks.py, brand.py, cards.py, build_email.py, review_app.py, publish.py, send.py, db.py, config.py, doctor.py, sector_check.py
 - agent/prompts/ (shared templates with {{placeholders}}): rank.txt, triage.txt, same_story.txt, country_check.txt, write_ar.txt, write_en.txt, headline_short.txt, proofread_ar.txt, crosslang.txt, intro_meme.txt, factcheck.txt, style_ar.md (shared rules), style_en.md
 - agent/sectors/<id>/ (one sector pack): sector.yaml, sources.yaml, prompts/, brand.yaml, memes/, style_ar.md, style_en.md
 - agent/sectors/_template/: blank, commented pack copied by make new-sector; agent/sectors/default.txt: default sector id
 - agent/outlets.yaml: country of news outlets, and under domains: the display names (name_ar, name_en) of each outlet by web domain (shared by all sectors). Story source names come only from here; a missing domain fails the source check
 - agent/scripts/: test_sources.py (make sources), migrate_to_sectors.py (one-off move of pre-sector data)
-- agent/templates/: email_ar.html.j2, email_en.html.j2
-- agent/assets/: fonts
+- agent/templates/: _email_base.html.j2 (shared layout), email_ar.html.j2, email_en.html.j2 (words only)
+- agent/assets/fonts/: IBM Plex Sans Arabic (OFL), used for Arabic and English on cards and memes
 - site/src/content/issues/{ar,en}/<slug>.md and site/public/issues/<slug>/: published issues
 - site/migrations/: D1 SQL migrations
 - data/ (git-ignored): <sector>/pipeline.db, <sector>/output/<slug>/, backups/
@@ -46,7 +46,7 @@ One engine runs any sector (cars now; later finance, AI and technology, and othe
   - sector.yaml: id, names (ar/en), newsletter names, topic, audience (ar/en), countries_in_scope, primary_country, topic_types, countries_out_of_scope_hint, keep_keywords and drop_keywords (ar/en), impact_definition, minor_update_definition, score_weights, max_non_gulf_picks, meme_templates, puzzle_theme. sector.py validates it and lists every problem at once. _template/sector.yaml explains each field and the keyword rules.
   - sources.yaml: the sector's feeds.
   - prompts/: only overrides. <prompt>_notes.txt (e.g. rank_notes.txt) is inserted at {{sector_notes}}; a file named like a shared prompt (rank.txt) replaces it.
-  - brand.yaml, memes/, style_ar.md, style_en.md: the sector's look and tone.
+  - brand.yaml (colors, card pattern, puzzle teaser copy; all optional), memes/<template>.png (1200x800, our own art; cars draws them with memes/draw.py), style_ar.md, style_en.md: the sector's look and tone.
 - Active sector: SECTOR=<id> make variable or --sector flag on every command, else SECTOR in .env, else agent/sectors/default.txt (cars).
 - Data: each sector uses data/<sector>/pipeline.db and data/<sector>/output/; sectors never share a database.
 - Keyword filter: before triage, an item is dropped unless its title or summary matches a keep keyword; it is also dropped if its title matches a drop keyword.
@@ -65,7 +65,8 @@ One engine runs any sector (cars now; later finance, AI and technology, and othe
 - Exit codes: make draft / make write exit 0 when a draft was produced, even with check failures (printed as "Draft ready: N failures to review"; the review app handles them). Non-zero only when a step crashes or there is nothing to draft (add WEEK=YYYY-MM-DD, the issue's Sunday, to rerun a past week; SECTOR=<id> for another sector)
 - make new-sector ID=<id> / make sector-check ID=<id>: create and check a sector pack
 - make sources: check every feed of the active sector (WRITE=1 marks feeds with 0 items active: false)
-- make build: render cards and both emails for the latest draft
+- make build: render cards (cards/<n>_<lang>.png), meme_<lang>.png, logo_<lang>.png and email_<lang>.html for the latest draft (SLUG=... for another); fails if an email is over 100 KB or an image has no alt. Empty SITE_URL builds with https://SITE_URL.invalid links (never send those)
+- make preview: build, then open preview_<lang>.html (same emails with local image paths) in the browser
 - make review: start the review app at http://127.0.0.1:8000
 - make send SLUG=YYYY-MM-DD (add TEST=1 to send only to TEST_RECIPIENTS)
 - make site-dev / make site-deploy

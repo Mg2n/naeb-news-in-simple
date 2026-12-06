@@ -1,0 +1,10 @@
+{#- Arabic email (dir="rtl" lang="ar"). Layout in _email_base.html.j2. -#}
+{% extends "_email_base.html.j2" %}
+{% block issue_label %}العدد {{ number }}{% endblock %}
+{% block source_label %}المصدر{% endblock %}
+{% block meme_title %}ميم الأسبوع{% endblock %}
+{% block meme_alt %}ميم{% endblock %}
+{% block footer_why %}وصلتك هذه الرسالة لأنك اشتركت في {{ name }}.{% endblock %}
+{% block web_label %}اقرأ العدد على الموقع{% endblock %}
+{% block unsub_label %}إلغاء الاشتراك{% endblock %}
+{% block made_by %}{{ name }} من NaebAI{% endblock %}

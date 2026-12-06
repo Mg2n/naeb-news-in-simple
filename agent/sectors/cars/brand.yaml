@@ -1,4 +1,18 @@
-# Brand colours and fonts for this sector's cards and emails. Filled in Phase 3.
-# primary: "#000000"
-# accent: "#000000"
-# background: "#ffffff"
+# Brand for the cars sector: cards, memes, logo and emails. Change a colour and run make build.
+colors:
+  primary: "#0F5C4C"     # deep green: card background, email header and puzzle box
+  background: "#F4EBDD"  # sand: email page background, headline colour on cards
+  text: "#1E1E1E"        # charcoal: body text
+  accent: "#E8772E"      # orange: story numbers and buttons
+
+# Card background pattern: road_lines, dots or none.
+pattern: road_lines
+
+# The puzzle box at the end of each email (button links to SITE_URL/<lang>/mishwar/<slug>).
+puzzle:
+  name_ar: مشوار
+  name_en: Mishwar
+  teaser_ar: مشوار هذا الأسبوع جاهز. ارسم الطريق من السيارة إلى الوجهة ومرّ بكل نقطة بالترتيب.
+  teaser_en: This week's Mishwar is ready. Draw the route from the car to the finish through every checkpoint in order.
+  button_ar: العب مشوار
+  button_en: Play Mishwar

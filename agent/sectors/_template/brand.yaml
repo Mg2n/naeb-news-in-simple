@@ -1,4 +1,19 @@
-# Brand colours and fonts for this sector's cards and emails. Filled in Phase 3.
-# primary: "#000000"
-# accent: "#000000"
-# background: "#ffffff"
+# Brand for this sector's cards, memes, logo and emails. Every field is optional: a missing
+# one uses the default shown. Colours are "#RRGGBB".
+# colors:
+#   primary: "#0F5C4C"     # card background, email header and puzzle box
+#   background: "#F4EBDD"  # email page background, headline colour on cards
+#   text: "#1E1E1E"        # body text
+#   accent: "#E8772E"      # story numbers and buttons
+#
+# Card background pattern: road_lines, dots or none.
+# pattern: road_lines
+#
+# The puzzle box at the end of each email.
+# puzzle:
+#   name_ar: مشوار
+#   name_en: Mishwar
+#   teaser_ar: لغز هذا الأسبوع جاهز. هل تقدر تحله؟
+#   teaser_en: This week's puzzle is ready. Can you solve it?
+#   button_ar: العب الآن
+#   button_en: Play now

@@ -53,5 +53,5 @@ score_weights:            # whole numbers 0-5; total = sum of weight x score
   simplicity: 1
 max_non_gulf_picks: 2     # at most this many of the 3 picks may be non-Gulf stories
 
-meme_templates: []        # ids of meme images in memes/
+meme_templates: []        # ids of meme images: memes/<id>.png, 1200x800, our own art; keep the top and bottom fifth calm for captions
 puzzle_theme: ""          # theme for the weekly puzzle that the issue links to

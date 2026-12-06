@@ -13,7 +13,7 @@ STORY ?=
 SECTOR ?=
 SECTOR_ARG := $(if $(SECTOR),--sector $(SECTOR))
 
-.PHONY: help setup doctor test lint fetch rank sources draft write build review send backup \
+.PHONY: help setup doctor test lint fetch rank sources draft write build preview review send backup \
 	new-sector sector-check site-dev site-deploy
 
 help: ## Show this help (add SECTOR=<id> to any pipeline command)
@@ -67,10 +67,15 @@ draft: ## Fetch, rank, write both editions and run the checks (WEEK=YYYY-MM-DD)
 write: ## Write both editions and run the checks from this week's picks (STORY=N: only that story)
 	$(AGENT) python -m newsinsimple.write $(WEEK_ARG) $(SECTOR_ARG) $(if $(STORY),--story $(STORY))
 
-# Later phases: they fail loudly until built.
+SLUG_ARG := $(if $(SLUG),--slug $(SLUG))
 
-build: ## Render cards and both emails for the latest draft
-	@echo "make build: not built yet (Phase 3)"; exit 1
+build: ## Render cards, meme and both emails for the latest draft (SLUG=YYYY-MM-DD for another)
+	$(AGENT) python -m newsinsimple.build_email $(SLUG_ARG) $(SECTOR_ARG)
+
+preview: ## Build, then open both emails in the browser (SLUG=YYYY-MM-DD)
+	$(AGENT) python -m newsinsimple.build_email --open $(SLUG_ARG) $(SECTOR_ARG)
+
+# Later phases: they fail loudly until built.
 
 review: ## Start the review app at http://127.0.0.1:8000
 	@echo "make review: not built yet (Phase 5)"; exit 1
