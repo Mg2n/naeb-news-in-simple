@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -111,6 +112,7 @@ def test_balanced_wrap_has_no_lone_last_word() -> None:
 def test_card_size_and_weight(cars: Sector, lang: str, with_number: bool) -> None:
     brand = load_brand(cars.pack_dir)
     kn = KeyNumber("50000", "50,000", *(("", "ر.ق") if lang == "ar" else ("QAR", "")))
+    kn = replace(kn, direction="down")  # arrow + currency: the widest number line
     facts = CardFacts(brand.topic("recall").label(lang), "alert", kn if with_number else None)
     img = render_card(facts, "Gulf News", 1, "News In Simple", lang, brand)
     assert img.size == CARD_SIZE
@@ -120,8 +122,9 @@ def test_card_size_and_weight(cars: Sector, lang: str, with_number: bool) -> Non
 def test_card_facts_use_topic_label_and_body_number(cars: Sector) -> None:
     facts = card_facts(content(), load_brand(cars.pack_dir))
     assert facts[(1, "ar")].label == "استدعاء" and facts[(1, "en")].label == "Recall"
-    assert facts[(2, "ar")].number.text == "2,700" == facts[(2, "en")].number.text
-    assert facts[(1, "en")].alt == "Recall: 1,700"
+    assert facts[(2, "ar")].number.number == "2,700" == facts[(2, "en")].number.number
+    assert facts[(1, "en")].alt == "Recall: 1,700 vehicles"
+    assert facts[(1, "ar")].alt == "استدعاء: 1,700 مركبة"
 
 
 def test_card_facts_refuse_a_number_not_in_the_body(cars: Sector, monkeypatch) -> None:

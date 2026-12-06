@@ -298,6 +298,41 @@ def card_facts(content: dict[str, Any], brand: Brand) -> dict[tuple[int, str], C
     return out
 
 
+ARROW = "\u2195"  # marks the arrow's place among the pieces; drawn as a shape, not a glyph
+
+
+def _arrow(
+    draw: ImageDraw.ImageDraw, x: float, baseline: float, size: int, way: str, color: Color
+) -> None:
+    """A bold up or down arrow as tall as the digits, its left edge at x."""
+    w, h = size * 0.5, size * 0.7  # digits in Plex are about 0.7 em tall
+    top, bot = baseline - h, baseline
+    stem = w * 0.36
+    head = h * 0.5
+    cx = x + w / 2
+    if way == "down":
+        pts = [
+            (cx - stem / 2, top),
+            (cx + stem / 2, top),
+            (cx + stem / 2, bot - head),
+            (x + w, bot - head),
+            (cx, bot),
+            (x, bot - head),
+            (cx - stem / 2, bot - head),
+        ]
+    else:
+        pts = [
+            (cx, top),
+            (x + w, top + head),
+            (cx + stem / 2, top + head),
+            (cx + stem / 2, bot),
+            (cx - stem / 2, bot),
+            (cx - stem / 2, top + head),
+            (x, top + head),
+        ]
+    draw.polygon(pts, fill=color)
+
+
 def _draw_key_number(
     draw: ImageDraw.ImageDraw,
     kn: KeyNumber,
@@ -306,26 +341,40 @@ def _draw_key_number(
     baseline: int,
     color: Color,
     unit_color: Color,
+    arrow_color: Color,
 ) -> None:
-    """The number very large; currency or scale words a third of its size, on one baseline."""
+    """The number very large, a direction arrow before it, and currency, scale or count
+    words a third of its size, all on one baseline."""
     width = box[1] - box[0]
     gap = 22
+
+    def length(text: str, fnt: ImageFont.FreeTypeFont) -> float:
+        return fnt.size * 0.5 if text == ARROW else fnt.getlength(text)
+
     for size in range(240, 95, -6):
         big, small = font("bold", size), font("semibold", max(34, int(size * 0.34)))
         before = shape(kn.prefix, lang) if kn.prefix else ""
         after = shape(kn.suffix, lang) if kn.suffix else ""
-        # Visual order, left to right. Arabic reads the unit after (left of) the number.
-        pieces = [(before, small, unit_color), (kn.number, big, color), (after, small, unit_color)]
-        if lang == "ar":
+        # Reading order: arrow, prefix, number, suffix ("↓ 22%", "QAR 50,000", "3,700 people").
+        pieces = [
+            (ARROW if kn.direction else "", big, arrow_color),
+            (before, small, unit_color),
+            (kn.number, big, color),
+            (after, small, unit_color),
+        ]
+        if lang == "ar":  # drawn left to right, so Arabic's reading order is reversed
             pieces.reverse()
         pieces = [p for p in pieces if p[0]]
-        total = sum(f.getlength(t) for t, f, _ in pieces) + gap * (len(pieces) - 1)
+        total = sum(length(t, f) for t, f, _ in pieces) + gap * (len(pieces) - 1)
         if total <= width:
             break
     x = box[1] - total if lang == "ar" else box[0]
     for text, fnt, col in pieces:
-        draw.text((x, baseline), text, font=fnt, fill=col, anchor="ls")
-        x += fnt.getlength(text) + gap
+        if text == ARROW:
+            _arrow(draw, x, baseline, fnt.size, kn.direction, col)
+        else:
+            draw.text((x, baseline), text, font=fnt, fill=col, anchor="ls")
+        x += length(text, fnt) + gap
 
 
 def render_card(facts: CardFacts, source: str, number: int, name: str, lang: str, brand: Brand):
@@ -363,7 +412,7 @@ def render_card(facts: CardFacts, source: str, number: int, name: str, lang: str
         paste_icon(img, facts.icon, ix, py + (ph - icon) / 2, icon, white)
         tx = px + pad if rtl else px + pad + icon + 14
         draw.text((tx, py + ph / 2), label, font=label_font, fill=white, anchor="lm")
-        _draw_key_number(draw, facts.number, lang, box, 500, sand, mix(sand, primary, 0.15))
+        _draw_key_number(draw, facts.number, lang, box, 500, sand, mix(sand, primary, 0.15), accent)
     else:
         # Label large with a big icon disc on the end side.
         disc = 220

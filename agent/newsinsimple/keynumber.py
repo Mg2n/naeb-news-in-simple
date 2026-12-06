@@ -5,6 +5,10 @@ before the card is drawn. Both languages show the same value: a number counts on
 Arabic and English bodies both have it. A story with no clear number gets None, and its
 card shows the topic label and icon instead.
 
+A percentage or an amount of money gets the direction of the change from its sentence
+(an arrow on the card: down for انخفاض / dropped, up for ارتفاع / rose); a count gets the
+noun it counts from the words after it (3,700 شخص / 3,700 people).
+
 Scoring: in the headline +4, a percentage +3, money +3, 1,000 or more +2, 100 or more +1.
 Years (1900-2099), days of a month and plain numbers under 100 with no unit are skipped.
 """
@@ -12,7 +16,7 @@ Years (1900-2099), days of a month and plain numbers under 100 with no unit are 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 
 from newsinsimple.checks import (
@@ -81,6 +85,35 @@ _SCALE_WORDS = {
 }
 
 
+# Direction of a change, from the words of the same sentence ("up to" is not a rise).
+_DOWN = {
+    "ar": ("انخفا", "انخفض", "تنخفض", "ينخفض", "تراجع", "يتراجع", "هبوط", "هبط", "تهبط", "يهبط",
+           "خفض", "تخفيض", "نقص", "تقليص"),
+    "en": ("drop", "fell", "fall", "down", "cut", "lower", "decreas", "declin", "reduc", "slump",
+           "plung", "slash"),
+}  # fmt: skip
+_UP = {
+    "ar": ("ارتفا", "ارتفع", "ترتفع", "يرتفع", "زياد", "زاد", "تزيد", "يزيد", "رفع", "صعود",
+           "قفز", "نمو", "نما"),
+    "en": ("rise", "rose", "risen", "rising", "up", "increas", "higher", "rais", "jump", "grew",
+           "grow", "surg", "climb", "hike"),
+}  # fmt: skip
+_AR_PREFIXES = ("وال", "بال", "لل", "ال", "و", "ب", "ل", "ف")
+_SENTENCE_END = re.compile(r"[.!?؟؛;\n]\s")
+_WORD = re.compile(r"[^\W\d_]+")
+DIRECTION_WORDS = {"ar": {"down": "انخفاض", "up": "ارتفاع"}, "en": {"down": "down", "up": "up"}}
+
+# Words that never name what is counted (the unit is the next noun after a count).
+_EN_SKIP = frozenset(
+    "a an the and or of with over under about than more less new old "
+    "its their this that these those all some up nearly almost around roughly".split()
+)
+_EN_STOP = frozenset(
+    "in on at from by for to into during since across within per after before".split()
+)  # a preposition ends the search: "3,700 in the kingdom" has no unit
+_AR_SKIP = frozenset("من في على إلى الى عن مع أو و حتى نحو حوالي قرابة".split())
+
+
 @dataclass(frozen=True)
 class KeyNumber:
     value: str  # canonical value, e.g. "50000" or "22"
@@ -89,10 +122,81 @@ class KeyNumber:
     suffix: str = ""  # drawn smaller after it ("ر.ق", "million", "مليون ر.س")
     score: int = 0
     at: int = 0  # position in the body
+    direction: str = ""  # "up" or "down" for a change (drawn as an arrow), else ""
+    unit: str = ""  # what a count counts, from the body ("شخص", "people"); also in suffix
+    lang: str = "en"
 
     @property
     def text(self) -> str:
-        return " ".join(p for p in (self.prefix, self.number, self.suffix) if p)
+        """In words, for alt text: "down 22%", "3,700 people"."""
+        word = DIRECTION_WORDS[self.lang].get(self.direction, "")
+        return " ".join(p for p in (word, self.prefix, self.number, self.suffix) if p)
+
+
+def _stem(word: str, lang: str) -> str:
+    w = word.lower()
+    if lang == "ar":
+        for pre in _AR_PREFIXES:
+            if w.startswith(pre) and len(w) - len(pre) >= 3:
+                return w[len(pre) :]
+    return w
+
+
+def _direction_of(word: str, lang: str) -> str:
+    w = _stem(word, lang)
+    if any(w.startswith(x) for x in _DOWN[lang]):
+        return "down"
+    if any(w.startswith(x) for x in _UP[lang]):
+        return "up"
+    return ""
+
+
+def direction(text: str, start: int, end: int, lang: str) -> str:
+    """'up', 'down' or '' for the number at text[start:end]: the nearest direction word
+    before it in the same sentence, else one just after it ("22% drop")."""
+    cuts = [m.end() for m in _SENTENCE_END.finditer(text, 0, start)]
+    sentence_start = cuts[-1] if cuts else 0
+    stop = _SENTENCE_END.search(text, end)
+    after = text[end : stop.start() if stop else len(text)][:40]
+    before = [m for m in _WORD.finditer(text, sentence_start, start)]
+    for m in reversed(before):
+        if (
+            lang == "en"
+            and m.group(0).lower() == "up"
+            and text[m.end() :].lstrip().startswith("to")
+        ):
+            continue  # "up to 22%" is a ceiling, not a rise
+        found = _direction_of(m.group(0), lang)
+        if found:
+            return found
+    for m in _WORD.finditer(after):
+        found = _direction_of(m.group(0), lang)
+        if found:
+            return found
+    return ""
+
+
+def count_unit(after: str, lang: str) -> str:
+    """The noun a count counts, from the words right after it: Arabic, the next word
+    ("3,700 شخص"); English, the first lower-case noun-like word, skipping names and
+    stopping at a preposition ("3,700 Acme Pro units from" -> "units"). '' when none."""
+    stop = _SENTENCE_END.search(after)
+    clause = re.split(r"[,،:()]", after[: stop.start() if stop else len(after)])[0]
+    words = clause.split()[: 1 if lang == "ar" else 8]
+    for raw in words:
+        w = raw.strip("\"'«»“”.")
+        if not w or not _WORD.fullmatch(w) or len(w) > 14:
+            if lang == "ar":
+                return ""
+            continue
+        if lang == "ar":
+            return "" if w in _AR_SKIP or _direction_of(w, lang) else w
+        if w.lower() in _EN_STOP:
+            return ""
+        if w[0].isupper() or w.lower() in _EN_SKIP or len(w) < 3:
+            continue
+        return "" if _direction_of(w, lang) or w.endswith(("ly", "ing", "ed")) else w
+    return ""
 
 
 def _money_ar(after: str) -> str | None:
@@ -167,7 +271,13 @@ def candidates(body: str, lang: str, headline: str = "") -> list[KeyNumber]:
                 suffix = f"{suffix} {CURRENCY_AR.get(money, '')}".strip()
             else:
                 prefix = money
-        out.append(KeyNumber(canon, number, prefix, suffix, score, m.start()))
+        way, noun = "", ""
+        if percent or money is not None:  # a change in a rate or a price: show its direction
+            way = direction(text, m.start(), m.end(), lang)
+        else:  # a count: show what it counts
+            noun = count_unit(rest, lang)
+            suffix = f"{suffix} {noun}".strip()
+        out.append(KeyNumber(canon, number, prefix, suffix, score, m.start(), way, noun, lang))
     return out
 
 
@@ -191,9 +301,14 @@ def pick(stories: dict[str, tuple[str, str]]) -> dict[str, KeyNumber | None]:
         return sum(best[lang][v].score for lang in best), -best[first][v].at
 
     value = max(common, key=rank)
-    return {lang: best[lang][value] for lang in stories}
+    chosen = {lang: best[lang][value] for lang in stories}
+    # One direction on both cards: drop it if the languages disagree; if only one body
+    # says it, both cards show it (the cross-language check keeps the facts the same).
+    ways = {kn.direction for kn in chosen.values()} - {""}
+    way = ways.pop() if len(ways) == 1 else ""
+    return {lang: replace(kn, direction=way) for lang, kn in chosen.items()}
 
 
 def in_body(kn: KeyNumber, body: str) -> bool:
-    """The check: the card's number is a number of the story body."""
-    return kn.value in number_forms(body)
+    """The check: the card's number, and its unit word, are in the story body."""
+    return kn.value in number_forms(body) and (not kn.unit or kn.unit in body)
