@@ -1,0 +1,36 @@
+# Official press / media sites of brands common in Saudi Arabia and the Gulf. Photos found
+# here are press images for editorial use, credited "Photo: <brand>" / "صورة: <name_ar>".
+# The photo step (make photos) searches Wikimedia Commons first and comes here when Commons has
+# fewer than 3 good photos and the story is about one of these brands.
+#
+#   brand:     as the model must write it (also the English credit)
+#   name_ar:   the Arabic credit
+#   aliases:   other names in stories (optional)
+#   newsroom:  the press site's home page (read for links to releases)
+#   search:    optional search page; {query} is replaced by the photo subject
+#
+# Some press sites refuse scripts or build their pages in JavaScript; they are kept here but
+# give no photos. Check them all with: make photos-check
+brands:
+  - {brand: Toyota, name_ar: تويوتا, newsroom: "https://pressroom.toyota.com/", search: "https://pressroom.toyota.com/?s={query}"}
+  - {brand: Lexus, name_ar: لكزس, newsroom: "https://pressroom.lexus.com/", search: "https://pressroom.lexus.com/?s={query}"}
+  - {brand: Hyundai, name_ar: هيونداي, aliases: [هونداي], newsroom: "https://www.hyundai.news/eu/"}
+  - {brand: Kia, name_ar: كيا, newsroom: "https://www.kianewscenter.com/"}
+  - {brand: Nissan, name_ar: نيسان, newsroom: "https://global.nissannews.com/en", search: "https://global.nissannews.com/en/search?query={query}"}
+  - {brand: Ford, name_ar: فورد, newsroom: "https://media.ford.com/"}
+  - {brand: BMW, name_ar: بي إم دبليو, newsroom: "https://www.press.bmwgroup.com/global/"}
+  - {brand: Mercedes-Benz, name_ar: مرسيدس-بنز, aliases: [Mercedes], newsroom: "https://group-media.mercedes-benz.com/"}
+  - {brand: Tesla, name_ar: تسلا, newsroom: "https://www.tesla.com/presskit"}
+  - {brand: BYD, name_ar: بي واي دي, newsroom: "https://www.byd.com/en/news-list"}
+  - {brand: Lucid, name_ar: لوسيد, newsroom: "https://www.lucidmotors.com/media-room"}
+  - {brand: Ceer, name_ar: سير, newsroom: "https://ceer.com/en/news"}
+  - {brand: Chery, name_ar: شيري, newsroom: "https://www.cheryinternational.com/"}
+  - {brand: Geely, name_ar: جيلي, newsroom: "https://global.geely.com/en/"}
+  - {brand: MG, name_ar: إم جي, newsroom: "https://media.mgmotor.co.uk/"}
+  - {brand: Changan, name_ar: شانجان, newsroom: "https://www.changan.com.cn/en/"}
+  - {brand: Genesis, name_ar: جينيسيس, newsroom: "https://www.genesisnewsusa.com/"}
+  - {brand: Honda, name_ar: هوندا, newsroom: "https://hondanews.com/"}
+  - {brand: Chevrolet, name_ar: شيفروليه, aliases: [GMC, Cadillac, General Motors], newsroom: "https://news.gm.com/"}
+  - {brand: Mazda, name_ar: مازدا, newsroom: "https://news.mazdausa.com/"}
+  - {brand: Mitsubishi, name_ar: ميتسوبيشي, newsroom: "https://www.mitsubishi-motors.com/en/newsroom/"}
+  - {brand: Volkswagen, name_ar: فولكس فاجن, aliases: [VW], newsroom: "https://www.volkswagen-newsroom.com/en"}

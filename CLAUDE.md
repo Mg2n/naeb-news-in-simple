@@ -4,8 +4,8 @@ A free weekly newsletter that explains the week's 3 most important car stories f
 
 ## How it works
 1. Thursday 21:00 (Asia/Riyadh) the local agent fetches car news from RSS feeds, ranks it, and picks the top 3 stories of the last 7 days.
-2. It writes an Arabic edition and an English edition (each written from the facts, not translated), makes photo cards and a meme, and runs checks.
-3. A founder reviews both editions in the review app (localhost:8000): edits, picks the meme, marks check failures "reviewed, OK".
+2. It writes an Arabic edition and an English edition (each written from the facts, not translated), makes photo cards and a meme, and runs checks. Then it finds up to 3 licensed photos per story for the card backgrounds.
+3. A founder reviews both editions in the review app (localhost:8000): edits, picks the meme and each story's photo (or no photo), marks check failures "reviewed, OK".
 4. "Export copy kit" (or make kit) writes data/<sector>/kits/<slug>/: per language the cards, meme, Mishwar image and kit.md (every text block in order), a browser preview of each email, and a zip per language.
 5. The founder pastes the kit into Brevo by hand and sends from Brevo. There is no website and no automatic sending for now.
 6. Each issue carries Mishwar, a weekly route puzzle, as an image; the next week's kit carries its solution.
@@ -15,7 +15,7 @@ A free weekly newsletter that explains the week's 3 most important car stories f
 - Nothing is sent to subscribers without a human review. The agent never sends email or publishes anything; the founder sends from Brevo.
 - Only confirmed (double opt-in) subscribers receive issues (a Brevo double opt-in form and list). Every email has Brevo's one-click unsubscribe link ({{ unsubscribe }}).
 - Never invent facts. Every number in a story must appear in its source article. Every story links to its source.
-- Never copy photos from news articles. Use only our generated cards and our own meme templates.
+- Only photos with a reuse licence or from official press sites, always credited. Wikimedia Commons files under CC0, public domain, CC BY or CC BY-SA; or a brand's official press site (editorial use, "Photo: <brand>"). Never the news article's own photo (nothing from the story's website). Memes use only our own templates.
 - Arabic is the default language. Arabic pages and emails use dir="rtl" lang="ar".
 - Never commit secrets. Settings come from .env.
 - No sector-specific words in agent/newsinsimple/ or agent/prompts/: they belong in agent/sectors/<id>/.
@@ -28,9 +28,9 @@ A free weekly newsletter that explains the week's 3 most important car stories f
 - CI: GitHub Actions (ruff + pytest for agent; npm test, astro check + build for the parked site). No deploy job
 
 ## Layout
-- agent/newsinsimple/ (the engine, same for every sector): sector.py, topic.py, sources.py, fetch.py, rank.py, fulltext.py, ollama.py, write.py, checks.py, brand.py, keynumber.py, cards.py, build_email.py, review_app.py, db.py, config.py, doctor.py, sector_check.py, mishwar.py (puzzle grid and images), kit.py (make kit)
-- agent/prompts/ (shared templates with {{placeholders}}): rank.txt, triage.txt, same_story.txt, country_check.txt, write_ar.txt, write_en.txt, headline_short.txt, proofread_ar.txt, crosslang.txt, intro_meme.txt, factcheck.txt, style_ar.md (shared rules), style_en.md
-- agent/sectors/<id>/ (one sector pack): sector.yaml, sources.yaml, prompts/, brand.yaml, memes/, puzzle/start.png (optional Mishwar start marker; cars draws a car with puzzle/draw.py), style_ar.md, style_en.md
+- agent/newsinsimple/ (the engine, same for every sector): sector.py, topic.py, sources.py, fetch.py, rank.py, fulltext.py, ollama.py, write.py, checks.py, brand.py, keynumber.py, cards.py, build_email.py, review_app.py, db.py, config.py, doctor.py, sector_check.py, mishwar.py (puzzle grid and images), kit.py (make kit), photos.py (story photos)
+- agent/prompts/ (shared templates with {{placeholders}}): rank.txt, triage.txt, same_story.txt, country_check.txt, write_ar.txt, write_en.txt, headline_short.txt, proofread_ar.txt, crosslang.txt, intro_meme.txt, factcheck.txt, photo_subject.txt, style_ar.md (shared rules), style_en.md
+- agent/sectors/<id>/ (one sector pack): sector.yaml, sources.yaml, prompts/, brand.yaml, memes/, puzzle/start.png (optional Mishwar start marker; cars draws a car with puzzle/draw.py), press_sites.yaml (brands' official press sites for photos; optional), style_ar.md, style_en.md
 - agent/sectors/_template/: blank, commented pack copied by make new-sector; agent/sectors/default.txt: default sector id
 - agent/outlets.yaml: country of news outlets, and under domains: the display names (name_ar, name_en) of each outlet by web domain (shared by all sectors). Story source names come only from here; a missing domain fails the source check
 - agent/scripts/: test_sources.py (make sources), migrate_to_sectors.py (one-off move of pre-sector data)
@@ -68,14 +68,15 @@ One engine runs any sector (cars now; later finance, AI and technology, and othe
 - make setup: install everything
 - make doctor: show the active sector; check Python, Node, Ollama, model and env vars
 - make test: all tests
-- make fetch / make rank / make draft: run the pipeline (draft = fetch + rank + write + checks)
+- make fetch / make rank / make draft: run the pipeline (draft = fetch + rank + write + checks + photos; a failed photo step only leaves the cards plain)
+- make photos (SLUG=..., STORY=N): the model names each story's subject in English (prompts/photo_subject.txt); search Wikimedia Commons (CC0, public domain, CC BY, CC BY-SA; at least 1200px wide, landscape; the title or one category must name every word of the subject), then, when Commons gave fewer than 3, the brand's press site from press_sites.yaml (the og:image of its release pages, full size). Never anything from the story's own site. Saves up to 3 candidates to output/<slug>/photos/ (<n>_<i>.jpg and photos.json: subject, brand, story_url, candidates with file, source URL, author, licence and credit_ar/credit_en, chosen: index or null for no photo; the first is chosen by default). make photos-check: which press sites a script can read
 - make write: write both editions and run the checks from the week's existing picks (STORY=N rewrites only story N and keeps the others from the previous draft)
 - Exit codes: make draft / make write exit 0 when a draft was produced, even with check failures (printed as "Draft ready: N failures to review"; the review app handles them). Non-zero only when a step crashes or there is nothing to draft (add WEEK=YYYY-MM-DD, the issue's Sunday, to rerun a past week; SECTOR=<id> for another sector)
 - make new-sector ID=<id> / make sector-check ID=<id>: create and check a sector pack
 - make sources: check every feed of the active sector (WRITE=1 marks feeds with 0 items active: false)
-- make build: render cards (cards/<n>_<lang>.png), meme_<lang>.png, logo_<lang>.png and email_<lang>.html for the latest draft (SLUG=... for another); fails if an email is over 100 KB or an image has no alt. Empty SITE_URL builds with https://SITE_URL.invalid links (never send those)
+- make build: render cards (cards/<n>_<lang>.png, or .jpg when drawn on the chosen photo), meme_<lang>.png, logo_<lang>.png and email_<lang>.html for the latest draft (SLUG=... for another); fails if an email is over 100 KB or an image has no alt. Empty SITE_URL builds with https://SITE_URL.invalid links (never send those)
 - make preview: build, then open preview_<lang>.html (same emails with local image paths) in the browser
-- make kit (SLUG=YYYY-MM-DD, default the latest draft): rebuild the images and write the copy kit to data/<sector>/kits/<slug>/: ar/ and en/ (card_1..3.png, meme.png, logo.png, mishwar.png, last_week_solution.png when there was a draft the week before, kit.md: subject, preview text, intro, stories, meme caption, puzzle text, footer line, each in its own block), email_ar.html and email_en.html (preview with images from the folders), ar.zip, en.zip, and next_week/ (this puzzle solved). Rebuilt from scratch each run; fails if an email is over 100 KB or an image has no alt
+- make kit (SLUG=YYYY-MM-DD, default the latest draft): rebuild the images and write the copy kit to data/<sector>/kits/<slug>/: ar/ and en/ (card_1..3 .png or .jpg, meme.png, logo.png, mishwar.png, last_week_solution.png when there was a draft the week before, kit.md: subject, preview text, intro, stories (with the photo credit under a photo card), meme caption, puzzle text, footer line, each in its own block), email_ar.html and email_en.html (preview with images from the folders), ar.zip, en.zip, and next_week/ (this puzzle solved). Rebuilt from scratch each run; fails if an email is over 100 KB or an image has no alt
 - make review: start the review app at http://127.0.0.1:8000 (Phase 5; its "Export copy kit" button runs the same code as make kit)
 - make site-dev (parked): run the website + API locally with wrangler at http://127.0.0.1:8787. make site-deploy refuses while the site is parked
 - make backup: copy the sector's pipeline.db to data/backups/
@@ -86,7 +87,7 @@ One engine runs any sector (cars now; later finance, AI and technology, and othe
 - Writer: a reply that breaks a code-checkable rule or has a factcheck-flagged claim is rewritten (2 rewrites max); a headline still over 8 words gets prompts/headline_short.txt, then is a warning. Factcheck labels each claim new_fact or editor_explanation; only an unsupported new_fact fails. Then the Arabic gets a proofreading pass (grammar only; a change to numbers, Latin names or length is rejected), and crosslang.txt compares the two editions fact by fact (numbers, and/or, who, where, when): the version the article contradicts is rewritten once, and any mismatch left is a failure.
 - Web addresses (Recalls.sa) are allowed in Arabic text and are not counted as English; when one edition names a website from the article and the other leaves it out, the other is rewritten once.
 - Numbers: one format in both languages, Western digits with thousands commas (3,700) and a decimal point (3.16); years (1900-2099) stay as written. The writer formats numbers in code after the model; the number-format check fails anything else.
-- Cards: no headline on the card (it is in the email under it). Each card shows the topic label from brand.yaml, the story's key number very large (keynumber.py: taken from the body, the same value in both languages, checked against the body before drawing) and the source small. A story with no shared number shows the label large with its icon.
+- Cards: no headline on the card (it is in the email under it). Each card shows the topic label from brand.yaml, the story's key number very large (keynumber.py: taken from the body, the same value in both languages, checked against the body before drawing) and the source small. A story with no shared number shows the label large with its icon. With a chosen photo (photos.chosen; ignored if the story's source URL changed) the card is a JPEG: the photo cover-cropped as background under a brand-primary gradient (light at the top, dark at the foot), the same label and number on top, the source and the photo credit small at the bottom. The email also prints the credit under the card. Commons CC BY-SA photos make the card a derivative work: the card is CC BY-SA too.
 - Memes: captions sit in the top 18% and bottom 22% of the image (cards.MEME_TOP_BAND, MEME_BOTTOM_BAND); scenes keep key objects between them.
 - Money: an amount outside Saudi stories names its currency's country (ريال قطري, UAE dirhams); a bare riyal means Saudi riyals. Checked in code.
 - Meme: the model writes 3 caption options and rates them; the funniest is picked, all are kept in content.json.

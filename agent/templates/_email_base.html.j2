@@ -71,6 +71,9 @@
   {% for s in stories %}
   <tr><td class="pad sheet" bgcolor="#FFFFFF" style="background:#FFFFFF;padding:20px 24px 8px;">
     <a href="{{ s.source_url }}" style="text-decoration:none;"><img src="{{ s.image }}" width="552" alt="{{ s.card_alt }}" style="width:100%;max-width:552px;border-radius:8px;"></a>
+    {% if s.photo_credit %}
+    <p class="muted" style="margin:6px 0 0;font-family:{{ font }};font-size:12px;line-height:18px;color:#5F5A52;text-align:{{ start }};">{{ s.photo_credit }}</p>
+    {% endif %}
     <h2 class="h2 ink" style="margin:18px 0 8px;font-family:{{ font }};font-size:22px;line-height:32px;font-weight:700;color:{{ c.text }};text-align:{{ start }};">
       <span style="color:{{ c.accent }};">{{ s.position }}.</span> {{ s.headline }}
     </h2>

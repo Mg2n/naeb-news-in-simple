@@ -36,6 +36,7 @@ Run `make help` for the full list. Add `WEEK=YYYY-MM-DD` (the issue Sunday) to r
 
 ```sh
 make draft                 # fetch, rank, write both editions, run the checks
+make photos                # licensed story photos (Commons, then press sites); part of make draft
 make kit                   # copy kit for the latest draft (SLUG=YYYY-MM-DD for another)
 ```
 
@@ -43,7 +44,7 @@ The kit lands in `data/<sector>/kits/<slug>/`:
 
 | Path | What it is |
 |---|---|
-| `ar/`, `en/` | `card_1..3.png`, `meme.png`, `logo.png`, `mishwar.png`, `last_week_solution.png` (from the second issue on) and `kit.md`: subject, preview text, intro, each story, meme caption, puzzle text and footer line, one block each, in the order they go into Brevo |
+| `ar/`, `en/` | `card_1..3` (`.jpg` when drawn on a story photo, else `.png`), `meme.png`, `logo.png`, `mishwar.png`, `last_week_solution.png` (from the second issue on) and `kit.md`: subject, preview text, intro, each story, meme caption, puzzle text and footer line, one block each, in the order they go into Brevo |
 | `email_ar.html`, `email_en.html` | Open in a browser to see how the email should look |
 | `ar.zip`, `en.zip` | Each language folder, zipped |
 | `next_week/` | This week's Mishwar solved, for reference (next week's kit includes it) |

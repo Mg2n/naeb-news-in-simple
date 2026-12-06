@@ -13,8 +13,8 @@ STORY ?=
 SECTOR ?=
 SECTOR_ARG := $(if $(SECTOR),--sector $(SECTOR))
 
-.PHONY: help setup doctor test lint fetch rank sources draft write build preview kit review backup \
-	new-sector sector-check site-dev site-deploy
+.PHONY: help setup doctor test lint fetch rank sources draft write photos photos-check build preview kit review \
+	backup new-sector sector-check site-dev site-deploy
 
 help: ## Show this help (add SECTOR=<id> to any pipeline command)
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-13s %s\n", $$1, $$2}'
@@ -62,13 +62,21 @@ sector-check: ## Validate a sector pack, test its feeds, dry-run fetch: ID=<id>
 	@test -n "$(ID)$(SECTOR)" || { echo "Usage: make sector-check ID=<id>"; exit 1; }
 	@$(AGENT) python -m newsinsimple.sector_check --sector $(or $(ID),$(SECTOR))
 
-draft: ## Fetch, rank, write both editions and run the checks (WEEK=YYYY-MM-DD)
+draft: ## Fetch, rank, write both editions, run the checks, then find story photos (WEEK=YYYY-MM-DD)
 	$(AGENT) python -m newsinsimple.write --pipeline $(WEEK_ARG) $(SECTOR_ARG)
+	@$(AGENT) python -m newsinsimple.photos $(if $(WEEK),--slug $(WEEK)) $(SECTOR_ARG) \
+		|| echo "Photo step failed: the cards stay plain. Retry with: make photos"
 
 write: ## Write both editions and run the checks from this week's picks (STORY=N: only that story)
 	$(AGENT) python -m newsinsimple.write $(WEEK_ARG) $(SECTOR_ARG) $(if $(STORY),--story $(STORY))
 
 SLUG_ARG := $(if $(SLUG),--slug $(SLUG))
+
+photos: ## Find up to 3 licensed photos per story (Commons, then press sites) (SLUG=..., STORY=N)
+	$(AGENT) python -m newsinsimple.photos $(SLUG_ARG) $(SECTOR_ARG) $(if $(STORY),--story $(STORY))
+
+photos-check: ## Test which press sites in the sector's press_sites.yaml a script can read
+	$(AGENT) python -m newsinsimple.photos --check-press $(SECTOR_ARG)
 
 build: ## Render cards, meme and both emails for the latest draft (SLUG=YYYY-MM-DD for another)
 	$(AGENT) python -m newsinsimple.build_email $(SLUG_ARG) $(SECTOR_ARG)

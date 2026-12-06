@@ -29,7 +29,17 @@ logo.png (alt text: `{{ name }}`)
 
 ## Story {{ s.position }}
 
-Image: card_{{ s.position }}.png (alt text: `{{ s.card_alt }}`), linked to the source below.
+Image: {{ s.image.split("/")[-1] }} (alt text: `{{ s.card_alt }}`), linked to the source below.
+{% if s.photo %}
+
+Photo credit (put it in small type under the card):
+
+```text
+{{ s.photo_credit }}
+```
+
+Photo from {{ s.photo.source_url }} ({{ s.photo.licence }}{% if s.photo.licence_url %}, {{ s.photo.licence_url }}{% endif %})
+{% endif %}
 
 Headline:
 

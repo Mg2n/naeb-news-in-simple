@@ -24,12 +24,13 @@ import arabic_reshaper
 from bidi import get_display
 from PIL import Image, ImageDraw, ImageFont
 
-from newsinsimple import keynumber
+from newsinsimple import keynumber, photos
 from newsinsimple.brand import Brand, BrandError, font_path, load_brand
 from newsinsimple.keynumber import KeyNumber
 
 CARD_SIZE = (1200, 630)
 CARD_MAX_BYTES = 150 * 1024
+PHOTO_CARD_MAX_BYTES = 250 * 1024  # photo cards are JPEG
 MEME_MAX_BYTES = 300 * 1024
 # Meme captions sit in these bands (share of the height); scenes keep them free of key objects.
 MEME_TOP_BAND = 0.18
@@ -377,15 +378,53 @@ def _draw_key_number(
         x += length(text, fnt) + gap
 
 
-def render_card(facts: CardFacts, source: str, number: int, name: str, lang: str, brand: Brand):
+def cover(photo: Image.Image, size: tuple[int, int]) -> Image.Image:
+    """The photo scaled to fill `size`, cropped around its centre."""
+    w, h = size
+    scale = max(w / photo.width, h / photo.height)
+    img = photo.convert("RGB").resize(
+        (round(photo.width * scale), round(photo.height * scale)), Image.Resampling.LANCZOS
+    )
+    left, top = (img.width - w) // 2, (img.height - h) // 2
+    return img.crop((left, top, left + w, top + h))
+
+
+def photo_background(photo: Image.Image, brand: Brand) -> Image.Image:
+    """The photo under a brand-colour gradient: light at the top, dark where the text sits."""
+    img = cover(photo, CARD_SIZE)
+    w, h = CARD_SIZE
+    shade = Image.new("RGB", CARD_SIZE, brand.rgb("primary"))
+    mask = Image.new("L", (1, h))
+    for y in range(h):
+        t = y / (h - 1)
+        mask.putpixel(
+            (0, y), round(255 * (0.38 + 0.54 * t**1.3))
+        )  # 38% at the top, 92% at the foot
+    return Image.composite(shade, img, mask.resize(CARD_SIZE))
+
+
+def render_card(
+    facts: CardFacts,
+    source: str,
+    number: int,
+    name: str,
+    lang: str,
+    brand: Brand,
+    photo: Image.Image | None = None,
+    credit: str = "",
+):
     """One 1200x630 story card: topic, the key number very large, the source small.
-    Without a key number: the topic label large with its icon."""
+    Without a key number: the topic label large with its icon. With a photo: the same over the
+    photo and a gradient, and the photo credit small at the bottom."""
     w, h = CARD_SIZE
     margin = 72
     primary, sand, accent = brand.rgb("primary"), brand.rgb("background"), brand.rgb("accent")
     white = (255, 255, 255)
-    img = Image.new("RGB", CARD_SIZE, primary)
-    draw_pattern(img, brand)
+    if photo is not None:
+        img = photo_background(photo, brand)
+    else:
+        img = Image.new("RGB", CARD_SIZE, primary)
+        draw_pattern(img, brand)
     draw = ImageDraw.Draw(img)
     rtl = lang == "ar"
     box = (margin, w - margin)
@@ -427,8 +466,16 @@ def render_card(facts: CardFacts, source: str, number: int, name: str, lang: str
             draw_line(draw, line, f.font, y, lang, text_box, sand)
             y += f.line_height
 
-    # Source, small, above a lane-marking strip at the bottom edge.
     src = f"{SOURCE_LABEL[lang]}: {source}"
+    if photo is not None:
+        # Source and photo credit, small, at the foot (the strip would hide the photo).
+        draw_line(draw, src, font("regular", 26), 538, lang, box, sand)
+        f = fit(credit, "regular", range(22, 15, -1), box[1] - box[0], 1, lang)
+        draw_line(
+            draw, f.lines[0] if f.lines else "", f.font, 580, lang, box, mix(sand, primary, 0.2)
+        )
+        return img
+    # Source, small, above a lane-marking strip at the bottom edge.
     draw_line(draw, src, font("regular", 28), 548, lang, box, mix(sand, primary, 0.25))
     strip = 14
     draw.rectangle((0, h - strip, w, h), fill=brand.rgb("text"))
@@ -448,6 +495,18 @@ def png_bytes(img: Image.Image, max_bytes: int) -> bytes:
     raise CardError(
         f"image is {buf.tell() // 1024} KB even at 32 colours (max {max_bytes // 1024})"
     )
+
+
+def save_jpeg(img: Image.Image, path: Path, max_bytes: int) -> Path:
+    """JPEG under max_bytes, lowering the quality step by step."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for quality in (88, 82, 76, 70, 62):
+        buf = io.BytesIO()
+        img.convert("RGB").save(buf, "JPEG", quality=quality, optimize=True, progressive=True)
+        if buf.tell() <= max_bytes:
+            path.write_bytes(buf.getvalue())
+            return path
+    raise CardError(f"{path.name} is {buf.tell() // 1024} KB even at quality 62")
 
 
 def save_png(img: Image.Image, path: Path, max_bytes: int) -> Path:
@@ -549,8 +608,15 @@ def render_logo(name: str, lang: str, brand: Brand) -> Image.Image:
 # ---------- the issue ----------
 
 
-def card_path(out_dir: Path, position: int, lang: str) -> Path:
-    return out_dir / "cards" / f"{position}_{lang}.png"
+def card_path(out_dir: Path, position: int, lang: str, photo: bool = False) -> Path:
+    """cards/<n>_<lang>.png, or .jpg for a card drawn on a photo."""
+    return out_dir / "cards" / f"{position}_{lang}.{'jpg' if photo else 'png'}"
+
+
+def existing_card(out_dir: Path, position: int, lang: str) -> Path:
+    """The card build_images last wrote for a story: the photo card if there is one."""
+    jpg = card_path(out_dir, position, lang, photo=True)
+    return jpg if jpg.exists() else card_path(out_dir, position, lang)
 
 
 def build_images(
@@ -564,8 +630,20 @@ def build_images(
         name = edition["newsletter_name"]
         for story in edition["stories"]:
             n = int(story["position"])
-            img = render_card(facts[(n, lang)], story["source_name"], n, name, lang, brand)
-            written.append(save_png(img, card_path(out_dir, n, lang), CARD_MAX_BYTES))
+            pick = photos.chosen(out_dir, story)
+            if pick:
+                path, cand = pick
+                with Image.open(path) as photo:
+                    img = render_card(facts[(n, lang)], story["source_name"], n, name, lang,
+                                      brand, photo, cand[f"credit_{lang}"])  # fmt: skip
+                written.append(
+                    save_jpeg(img, card_path(out_dir, n, lang, True), PHOTO_CARD_MAX_BYTES)
+                )
+                card_path(out_dir, n, lang).unlink(missing_ok=True)
+            else:
+                img = render_card(facts[(n, lang)], story["source_name"], n, name, lang, brand)
+                written.append(save_png(img, card_path(out_dir, n, lang), CARD_MAX_BYTES))
+                card_path(out_dir, n, lang, True).unlink(missing_ok=True)
         meme = edition["meme"]
         tpl = meme_template(pack_dir, meme["template"])
         img = render_meme(tpl, meme.get("top_text", ""), meme.get("bottom_text", ""), lang)

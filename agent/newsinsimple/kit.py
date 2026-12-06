@@ -3,8 +3,8 @@
     python -m newsinsimple.kit [--slug YYYY-MM-DD] [--sector ID]
 
 Writes data/<sector>/kits/<slug>/:
-    ar/ and en/     card_1.png .. card_3.png, meme.png, mishwar.png, logo.png,
-                    last_week_solution.png (when there was a puzzle last week) and kit.md:
+    ar/ and en/     card_1 .. card_3 (.jpg on a photo, else .png), meme.png, mishwar.png,
+                    logo.png, last_week_solution.png (when there was a puzzle last week) and kit.md:
                     subject, preview text, intro, each story (headline, body, source name and
                     link), meme caption, the puzzle text and the footer line, one block each
     email_ar.html   the email as it should look, with images from ar/ and en/ next to it
@@ -40,7 +40,7 @@ from newsinsimple.build_email import (
     longdate,
     render_email,
 )
-from newsinsimple.cards import LANGS, CardError, build_images, card_path
+from newsinsimple.cards import LANGS, CardError, build_images, existing_card
 from newsinsimple.sector import Sector, SectorError
 
 BREVO_UNSUBSCRIBE = "{{ unsubscribe }}"  # Brevo's own unsubscribe-link tag
@@ -103,12 +103,17 @@ def kit_markdown(env: Environment, ctx: dict[str, Any], has_solution: bool) -> s
 
 
 def _kit_context(
-    content: dict[str, Any], lang: str, brand: Brand, sector: Sector, solution: int | None
+    content: dict[str, Any],
+    lang: str,
+    brand: Brand,
+    sector: Sector,
+    out_dir: Path,
+    solution: int | None,
 ) -> dict[str, Any]:
     """Email values with every image pointing into the <lang>/ folder and no website links."""
-    ctx = context(content, lang, brand, "", lang, sector.id)
+    ctx = context(content, lang, brand, "", lang, sector.id, out_dir)
     for s in ctx["stories"]:
-        s["image"] = f"{lang}/card_{s['position']}.png"
+        s["image"] = f"{lang}/card_{s['position']}{Path(s['image']).suffix}"
     ctx["meme"]["image"] = f"{lang}/meme.png"
     ctx["logo"] = f"{lang}/logo.png"
     ctx["web_url"] = None
@@ -141,7 +146,8 @@ def build_kit(sector: Sector, out_dir: Path, content: dict[str, Any]) -> Path:
         folder.mkdir()
         for story in content[lang]["stories"]:
             n = int(story["position"])
-            shutil.copy(card_path(out_dir, n, lang), folder / f"card_{n}.png")
+            card = existing_card(out_dir, n, lang)
+            shutil.copy(card, folder / f"card_{n}{card.suffix}")
         shutil.copy(out_dir / f"meme_{lang}.png", folder / "meme.png")
         shutil.copy(out_dir / f"logo_{lang}.png", folder / "logo.png")
         name = brand.puzzle_text("name", lang)
@@ -158,7 +164,7 @@ def build_kit(sector: Sector, out_dir: Path, content: dict[str, Any]) -> Path:
             )
             shutil.move(last, folder / "last_week_solution.png")
 
-        ctx = _kit_context(content, lang, brand, sector, prev[1] if prev else None)
+        ctx = _kit_context(content, lang, brand, sector, out_dir, prev[1] if prev else None)
         email = render_email(env, ctx)
         problems += email_problems(email, lang, BREVO_UNSUBSCRIBE)
         (kit / f"email_{lang}.html").write_text(email, encoding="utf-8")

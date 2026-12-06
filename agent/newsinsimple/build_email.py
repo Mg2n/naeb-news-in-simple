@@ -25,8 +25,9 @@ from typing import Any
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
 
+from newsinsimple import photos
 from newsinsimple.brand import FONT_STACK, Brand, BrandError, load_brand
-from newsinsimple.cards import LANGS, CardError, build_images, card_facts, card_path
+from newsinsimple.cards import LANGS, CardError, build_images, card_facts, card_path, existing_card
 from newsinsimple.config import REPO_ROOT, load_settings
 from newsinsimple.sector import Sector, SectorError, load_active
 
@@ -112,20 +113,28 @@ def context(
     site_url: str,
     image_base: str,
     sector_id: str,
+    out_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Template values for one language. image_base is where the issue's images live."""
+    """Template values for one language. image_base is where the issue's images live; out_dir
+    (the draft folder) tells which cards are photo cards (.jpg) and gives their photo credits."""
     slug = content["slug"]
     edition = content[lang]
     meme = edition["meme"]
     facts = card_facts(content, brand)
-    stories = [
-        {
-            **s,
-            "image": f"{image_base}/{card_path(Path(), int(s['position']), lang).as_posix()}",
-            "card_alt": facts[(int(s["position"]), lang)].alt,
-        }
-        for s in edition["stories"]
-    ]
+    stories = []
+    for s in edition["stories"]:
+        n = int(s["position"])
+        card = existing_card(out_dir, n, lang) if out_dir else card_path(Path(), n, lang)
+        pick = photos.chosen(out_dir, s) if out_dir else None
+        stories.append(
+            {
+                **s,
+                "image": f"{image_base}/cards/{card.name}",
+                "card_alt": facts[(n, lang)].alt,
+                "photo": pick[1] if pick else None,
+                "photo_credit": pick[1][f"credit_{lang}"] if pick else "",
+            }
+        )
     return {
         "lang": lang,
         "dir": "rtl" if lang == "ar" else "ltr",
@@ -211,11 +220,13 @@ def build(sector: Sector, out_dir: Path, content: dict[str, Any], site_url: str)
     base = image_base(site_url, sector.id, content["slug"])
     problems: list[str] = []
     for lang in LANGS:
-        html = render_email(env, context(content, lang, brand, site_url, base, sector.id))
+        html = render_email(env, context(content, lang, brand, site_url, base, sector.id, out_dir))
         problems += email_problems(html, lang)
         path = out_dir / f"email_{lang}.html"
         path.write_text(html, encoding="utf-8")
-        preview = render_email(env, context(content, lang, brand, site_url, ".", sector.id))
+        preview = render_email(
+            env, context(content, lang, brand, site_url, ".", sector.id, out_dir)
+        )
         (out_dir / f"preview_{lang}.html").write_text(preview, encoding="utf-8")
         written += [path, out_dir / f"preview_{lang}.html"]
     if problems:
