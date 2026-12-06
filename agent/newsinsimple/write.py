@@ -50,6 +50,7 @@ from newsinsimple.checks import (
     crosslang,
     domains_in,
     factcheck,
+    format_numbers,
     local_problems,
     numbers_in,
     quote_in_text,
@@ -138,6 +139,11 @@ class Pick:
     def country(self) -> str:
         """Where the story happens, from the rank step's scores ("" when unknown)."""
         return str(self.scores.get("country") or "").upper()
+
+    @property
+    def topic_type(self) -> str:
+        """The rank step's topic type ("other" when unknown)."""
+        return str(self.scores.get("topic_type") or "other")
 
 
 def load_picks(conn: sqlite3.Connection, week: str) -> list[Pick]:
@@ -707,6 +713,7 @@ def content_json(
                     "source_url": s.source_url,
                     "published_at": s.published_at,
                     "article_id": s.article_id,
+                    "topic_type": s.topic_type,
                 }
                 for s in stories
             ],
@@ -931,7 +938,8 @@ def write_issue(
             def named(lang: str, pos: int = pos, outlet: Any = outlet) -> Written:
                 w = attempts[(pos, lang)].written
                 name = (outlet.name_ar if lang == "ar" else outlet.name_en) if outlet else ""
-                return Written(w.headline, w.body, name)
+                # One number format in both languages (3,700), set in code, not by the model.
+                return Written(format_numbers(w.headline), format_numbers(w.body), name)
 
             stories.append(
                 StoryDraft(
@@ -946,6 +954,7 @@ def write_issue(
                     en=named("en"),
                     source_domain=bare_domain(pick.url),
                     country=pick.country,
+                    topic_type=pick.topic_type,
                 )
             )
             log.info("Wrote story %d: %s", pos, stories[-1].en.headline)

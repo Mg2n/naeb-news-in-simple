@@ -1,12 +1,13 @@
 """Phase 3: brand.yaml, cards, memes, logo and the two emails."""
 
+import importlib.util
 import json
 from pathlib import Path
 
 import pytest
 from PIL import Image
 
-from newsinsimple import build_email
+from newsinsimple import build_email, keynumber
 from newsinsimple.brand import BrandError, load_brand
 from newsinsimple.build_email import (
     BuildError,
@@ -18,24 +19,36 @@ from newsinsimple.build_email import (
 from newsinsimple.cards import (
     CARD_MAX_BYTES,
     CARD_SIZE,
+    MEME_BOTTOM_BAND,
+    MEME_TOP_BAND,
     CardError,
+    CardFacts,
     balanced_wrap,
+    card_facts,
     font,
+    icon_image,
     meme_template,
     png_bytes,
     render_card,
+    render_meme,
     shape,
 )
 from newsinsimple.config import Settings
-from newsinsimple.sector import Sector
+from newsinsimple.keynumber import KeyNumber
+from newsinsimple.sector import SECTORS_DIR, Sector
 
 
 def story(n: int, lang: str) -> dict:
-    head = {"ar": f"وزارة التجارة تستدعي {n}700 مركبة بسبب خلل", "en": f"Story {n} headline here"}
+    head = {"ar": f"وزارة التجارة تستدعي {n},700 مركبة", "en": f"Story {n} headline here"}
+    body = {
+        "ar": f"أعلنت الوزارة استدعاء {n},700 مركبة من طرازات 2024 بسبب خلل.",
+        "en": f"The ministry is recalling {n},700 vehicles from 2024 models over a fault.",
+    }
     return {
         "position": n,
         "headline": head[lang],
-        "body": "نص الخبر." if lang == "ar" else "Body text.",
+        "body": body[lang],
+        "topic_type": "recall",
         "source_name": "جلف نيوز" if lang == "ar" else "Gulf News",
         "source_url": f"https://example.com/{n}?a=1&b=2",
     }
@@ -94,12 +107,71 @@ def test_balanced_wrap_has_no_lone_last_word() -> None:
 
 
 @pytest.mark.parametrize("lang", ["ar", "en"])
-def test_card_size_and_weight(cars: Sector, lang: str) -> None:
+@pytest.mark.parametrize("with_number", [True, False])
+def test_card_size_and_weight(cars: Sector, lang: str, with_number: bool) -> None:
     brand = load_brand(cars.pack_dir)
-    s = story(1, lang)
-    img = render_card(s["headline"], s["source_name"], 1, "News In Simple", lang, brand)
+    kn = KeyNumber("50000", "50,000", *(("", "ر.ق") if lang == "ar" else ("QAR", "")))
+    facts = CardFacts(brand.topic("recall").label(lang), "alert", kn if with_number else None)
+    img = render_card(facts, "Gulf News", 1, "News In Simple", lang, brand)
     assert img.size == CARD_SIZE
     assert len(png_bytes(img, CARD_MAX_BYTES)) <= CARD_MAX_BYTES
+
+
+def test_card_facts_use_topic_label_and_body_number(cars: Sector) -> None:
+    facts = card_facts(content(), load_brand(cars.pack_dir))
+    assert facts[(1, "ar")].label == "استدعاء" and facts[(1, "en")].label == "Recall"
+    assert facts[(2, "ar")].number.text == "2,700" == facts[(2, "en")].number.text
+    assert facts[(1, "en")].alt == "Recall: 1,700"
+
+
+def test_card_facts_refuse_a_number_not_in_the_body(cars: Sector, monkeypatch) -> None:
+    fake = KeyNumber("999", "999")
+    monkeypatch.setattr(keynumber, "pick", lambda stories: {lang: fake for lang in stories})
+    with pytest.raises(CardError, match="999 is not in the body"):
+        card_facts(content(), load_brand(cars.pack_dir))
+
+
+def test_every_cars_topic_has_a_label_and_icon(cars: Sector) -> None:
+    brand = load_brand(cars.pack_dir)
+    for t in cars.topic_types:
+        assert t in brand.topics, t
+        assert icon_image(brand.topics[t].icon, 40, (255, 255, 255)).getbbox()  # draws something
+
+
+def test_bad_topic_icon(tmp_path: Path) -> None:
+    (tmp_path / "brand.yaml").write_text(
+        "topics:\n  recall: {ar: استدعاء, en: Recall, icon: rocket}\n  other: {ar: خبر}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(BrandError, match="rocket") as e:
+        load_brand(tmp_path)
+    assert "topics.other needs: en, icon" in str(e.value)
+
+
+def test_meme_captions_stay_in_their_bands(cars: Sector) -> None:
+    tpl = meme_template(cars.pack_dir, "parking")
+    long_top = "كلمات كثيرة جدًا في أعلى الصورة حتى تحتاج سطرين"
+    long_bottom = "وكلمات كثيرة أخرى في أسفل الصورة حتى تحتاج سطرين أيضًا"
+    img = render_meme(tpl, long_top, long_bottom, "ar")
+    plain = Image.open(tpl).convert("RGB")
+    y0, y1 = int(800 * MEME_TOP_BAND), int(800 * (1 - MEME_BOTTOM_BAND))
+    middle = (0, y0, 1200, y1)
+    assert img.crop(middle).tobytes() == plain.crop(middle).tobytes()  # nothing drawn there
+    assert img.crop((0, 0, 1200, y0)).tobytes() != plain.crop((0, 0, 1200, y0)).tobytes()
+
+
+def test_meme_scene_guard_refuses_objects_in_caption_bands() -> None:
+    spec = importlib.util.spec_from_file_location(
+        "cars_memes_draw", SECTORS_DIR / "cars" / "memes" / "draw.py"
+    )
+    draw = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(draw)
+    cv = draw.Canvas()
+    cv.key("car", 300, 600)
+    cv.check_keys("ok")
+    cv.key("pump", 400, 700)
+    with pytest.raises(ValueError, match="pump"):
+        cv.check_keys("bad")
 
 
 def test_png_too_big_fails() -> None:

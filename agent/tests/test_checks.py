@@ -6,12 +6,16 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from newsinsimple.checks import (
+    CheckReport,
     Claim,
     LinkStatus,
     StoryDraft,
     Written,
+    badly_formatted_numbers,
+    check_number_format,
     count_words,
     english_sentences,
+    format_numbers,
     local_problems,
     missing_numbers,
     normalize_number,
@@ -159,7 +163,7 @@ def story(pos: int, **kw: object) -> StoryDraft:
         "text_source": "full",
         "published_at": (NOW - timedelta(days=2)).isoformat(),
         "source_url": f"https://example.com/{pos}",
-        "ar": Written("ارتفاع الأسعار في الرياض", "ارتفعت الأسعار ٥٪ في الرياض. " * 4, "مصدر"),
+        "ar": Written("ارتفاع الأسعار في الرياض", "ارتفعت الأسعار 5% في الرياض. " * 4, "مصدر"),
         "en": Written("Prices rise in Riyadh", "Prices rose by 5% in Riyadh. " * 4, "Source"),
     }
     base.update(kw)
@@ -264,7 +268,7 @@ def test_explanations_pass_and_only_unsupported_facts_fail() -> None:
 
 def test_language_check_covers_every_field() -> None:
     stories = [
-        story(1, ar=Written("عنوان", "ارتفعت الأسعار ٥٪ في الرياض. " * 4, "Gulf News")),
+        story(1, ar=Written("عنوان", "ارتفعت الأسعار 5% في الرياض. " * 4, "Gulf News")),
         story(2, en=Written("Prices rise", "Prices rose by 5% in Riyadh. " * 4, "السيارات")),
         story(3),
     ]
@@ -282,7 +286,7 @@ def test_language_check_covers_every_field() -> None:
 
 
 def test_missing_outlet_name_fails_and_names_the_domain() -> None:
-    s2 = story(2, source_domain="newsite.com", ar=Written("عنوان", "ارتفعت ٥٪. " * 10, ""))
+    s2 = story(2, source_domain="newsite.com", ar=Written("عنوان", "ارتفعت 5%. " * 10, ""))
     rep = checks_of([story(1), s2, story(3)])
     assert [(f.check, f.story) for f in rep.failures] == [("source", 2)]
     assert "newsite.com" in rep.failures[0].message and "outlets.yaml" in rep.failures[0].message
@@ -470,3 +474,33 @@ def test_domains_in_arabic_are_not_english() -> None:
     assert domains_in("Model 3.16 dirhams, e.g. Tesla") == set()
     w = Written("استدعاء", "تحقق عبر موقع Recalls.sa من سيارتك", "")
     assert local_problems(w, "ar", "Recalls.sa") == []
+
+
+# ---------- number format ----------
+
+
+def test_format_numbers_adds_commas_and_western_digits() -> None:
+    assert (
+        format_numbers("تستدعي 3700 سيارة لعامي 2024 و2025")
+        == "تستدعي 3,700 سيارة لعامي 2024 و2025"
+    )
+    assert format_numbers("٣٧٠٠ و ٣٫١٦") == "3,700 و 3.16"
+    assert format_numbers("12500.75 and 1,200 and 3.16") == "12,500.75 and 1,200 and 3.16"
+
+
+def test_badly_formatted_numbers() -> None:
+    assert badly_formatted_numbers("3,700 cars, 22%, 3.16, in 2025") == []
+    assert badly_formatted_numbers("3700 cars, ٥٠ ألف, 37,00 and 1,5") == [
+        "٥٠",
+        "3700",
+        "37,00",
+        "1,5",
+    ]
+
+
+def test_number_format_check_fails_unformatted_headline() -> None:
+    rep = CheckReport()
+    s = story(1, ar=Written("تستدعي 3700 سيارة", "نص فيه 3,700 سيارة. " * 4, "مصدر"))
+    check_number_format([s], rep)
+    assert [(f.check, f.story, f.lang) for f in rep.failures] == [("number-format", 1, "ar")]
+    assert "3700" in rep.failures[0].message

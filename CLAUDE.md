@@ -27,7 +27,7 @@ A free weekly newsletter and website that explains the week's 3 most important c
 - CI: GitHub Actions (ruff + pytest for agent, astro check + build for site, deploy on main)
 
 ## Layout
-- agent/newsinsimple/ (the engine, same for every sector): sector.py, topic.py, sources.py, fetch.py, rank.py, fulltext.py, ollama.py, write.py, checks.py, brand.py, cards.py, build_email.py, review_app.py, publish.py, send.py, db.py, config.py, doctor.py, sector_check.py
+- agent/newsinsimple/ (the engine, same for every sector): sector.py, topic.py, sources.py, fetch.py, rank.py, fulltext.py, ollama.py, write.py, checks.py, brand.py, keynumber.py, cards.py, build_email.py, review_app.py, publish.py, send.py, db.py, config.py, doctor.py, sector_check.py
 - agent/prompts/ (shared templates with {{placeholders}}): rank.txt, triage.txt, same_story.txt, country_check.txt, write_ar.txt, write_en.txt, headline_short.txt, proofread_ar.txt, crosslang.txt, intro_meme.txt, factcheck.txt, style_ar.md (shared rules), style_en.md
 - agent/sectors/<id>/ (one sector pack): sector.yaml, sources.yaml, prompts/, brand.yaml, memes/, style_ar.md, style_en.md
 - agent/sectors/_template/: blank, commented pack copied by make new-sector; agent/sectors/default.txt: default sector id
@@ -46,7 +46,7 @@ One engine runs any sector (cars now; later finance, AI and technology, and othe
   - sector.yaml: id, names (ar/en), newsletter names, topic, audience (ar/en), countries_in_scope, primary_country, topic_types, countries_out_of_scope_hint, keep_keywords and drop_keywords (ar/en), impact_definition, minor_update_definition, score_weights, max_non_gulf_picks, meme_templates, puzzle_theme. sector.py validates it and lists every problem at once. _template/sector.yaml explains each field and the keyword rules.
   - sources.yaml: the sector's feeds.
   - prompts/: only overrides. <prompt>_notes.txt (e.g. rank_notes.txt) is inserted at {{sector_notes}}; a file named like a shared prompt (rank.txt) replaces it.
-  - brand.yaml (colors, card pattern, puzzle teaser copy; all optional), memes/<template>.png (1200x800, our own art; cars draws them with memes/draw.py), style_ar.md, style_en.md: the sector's look and tone.
+  - brand.yaml (colors, card pattern, puzzle teaser copy, topics: a card label and icon per topic_type; all optional), memes/<template>.png (1200x800, our own art; cars draws them with memes/draw.py, which refuses key objects in the caption bands), style_ar.md, style_en.md: the sector's look and tone.
 - Active sector: SECTOR=<id> make variable or --sector flag on every command, else SECTOR in .env, else agent/sectors/default.txt (cars).
 - Data: each sector uses data/<sector>/pipeline.db and data/<sector>/output/; sectors never share a database.
 - Keyword filter: before triage, an item is dropped unless its title or summary matches a keep keyword; it is also dropped if its title matches a drop keyword.
@@ -77,6 +77,9 @@ One engine runs any sector (cars now; later finance, AI and technology, and othe
 - Each story: headline max 8 words, body max 60 words, one source link.
 - Writer: a reply that breaks a code-checkable rule or has a factcheck-flagged claim is rewritten (2 rewrites max); a headline still over 8 words gets prompts/headline_short.txt, then is a warning. Factcheck labels each claim new_fact or editor_explanation; only an unsupported new_fact fails. Then the Arabic gets a proofreading pass (grammar only; a change to numbers, Latin names or length is rejected), and crosslang.txt compares the two editions fact by fact (numbers, and/or, who, where, when): the version the article contradicts is rewritten once, and any mismatch left is a failure.
 - Web addresses (Recalls.sa) are allowed in Arabic text and are not counted as English; when one edition names a website from the article and the other leaves it out, the other is rewritten once.
+- Numbers: one format in both languages, Western digits with thousands commas (3,700) and a decimal point (3.16); years (1900-2099) stay as written. The writer formats numbers in code after the model; the number-format check fails anything else.
+- Cards: no headline on the card (it is in the email under it). Each card shows the topic label from brand.yaml, the story's key number very large (keynumber.py: taken from the body, the same value in both languages, checked against the body before drawing) and the source small. A story with no shared number shows the label large with its icon.
+- Memes: captions sit in the top 18% and bottom 22% of the image (cards.MEME_TOP_BAND, MEME_BOTTOM_BAND); scenes keep key objects between them.
 - Money: an amount outside Saudi stories names its currency's country (ريال قطري, UAE dirhams); a bare riyal means Saudi riyals. Checked in code.
 - Meme: the model writes 3 caption options and rates them; the funniest is picked, all are kept in content.json.
 - Output: data/<sector>/output/<slug>/content.json (both editions + check results) and report.md

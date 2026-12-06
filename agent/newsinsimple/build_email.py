@@ -24,7 +24,7 @@ from typing import Any
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
 
 from newsinsimple.brand import FONT_STACK, Brand, BrandError, load_brand
-from newsinsimple.cards import LANGS, CardError, build_images, card_path
+from newsinsimple.cards import LANGS, CardError, build_images, card_facts, card_path
 from newsinsimple.config import REPO_ROOT, load_settings
 from newsinsimple.sector import Sector, SectorError, load_active
 
@@ -94,10 +94,12 @@ def context(
     slug = content["slug"]
     edition = content[lang]
     meme = edition["meme"]
+    facts = card_facts(content, brand)
     stories = [
         {
             **s,
             "image": f"{image_base}/{card_path(Path(), int(s['position']), lang).as_posix()}",
+            "card_alt": facts[(int(s["position"]), lang)].alt,
         }
         for s in edition["stories"]
     ]

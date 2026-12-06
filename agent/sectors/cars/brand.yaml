@@ -16,3 +16,16 @@ puzzle:
   teaser_en: This week's Mishwar is ready. Draw the route from the car to the finish through every checkpoint in order.
   button_ar: العب مشوار
   button_en: Play Mishwar
+
+# Card label and icon for each topic_type in sector.yaml. A card shows the story's key number
+# very large under this label; a story with no number shows the label large with the icon.
+# Icons: alert, drop, tag, star, bolt, gavel, factory, chart, info.
+topics:
+  recall:             {ar: استدعاء, en: Recall, icon: alert}
+  prices_fuel:        {ar: أسعار الوقود, en: Fuel prices, icon: drop}
+  launch_new_model:   {ar: طراز جديد, en: New model, icon: star}
+  ev_charging:        {ar: الكهربائية والشحن, en: EVs and charging, icon: bolt}
+  regulation_traffic: {ar: قانون مرور, en: Traffic law, icon: gavel}
+  industry_factory:   {ar: الصناعة, en: Industry, icon: factory}
+  market_sales:       {ar: السوق والمبيعات, en: Market and sales, icon: chart}
+  other:              {ar: خبر, en: News, icon: info}

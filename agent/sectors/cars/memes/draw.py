@@ -3,8 +3,10 @@
     cd agent && uv run python sectors/cars/memes/draw.py
 
 Writes traffic.png, showroom.png, fuel_station.png, desert_drive.png and parking.png
-(1200x800) next to this file. The top and bottom of each scene stay calm because the
-meme captions go there. Run again after changing a scene; the PNGs are committed.
+(1200x800) next to this file. Captions go in the top 18% and bottom 22% (cards.MEME_TOP_BAND,
+MEME_BOTTOM_BAND), so every key object (cars, pumps, the platform) stays between them: each
+scene registers its key objects with cv.key() and save() refuses a scene that breaks the rule.
+Run again after changing a scene; the PNGs are committed.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from PIL import Image, ImageDraw, ImageFilter
 W, H = 1200, 800
 S = 2  # draw at 2x, then scale down for smooth edges
 HERE = Path(__file__).parent
+SAFE_TOP, SAFE_BOTTOM = H * 0.18, H * (1 - 0.22)  # key objects stay between these lines
 
 GREEN = (15, 92, 76)
 SAND = (244, 235, 221)
@@ -47,6 +50,20 @@ class Canvas:
     def __init__(self, color: RGB = SAND) -> None:
         self.img = Image.new("RGBA", (W * S, H * S), (*color[:3], 255))
         self.d = ImageDraw.Draw(self.img)
+        self.keys: list[tuple[str, float, float]] = []
+
+    def key(self, name: str, top: float, bottom: float) -> None:
+        """Register a key object's vertical extent; it must stay out of the caption bands."""
+        if hasattr(self, "keys"):
+            self.keys.append((name, top, bottom))
+
+    def check_keys(self, scene: str) -> None:
+        bad = [f"{n} ({t:.0f}-{b:.0f})" for n, t, b in self.keys if t < SAFE_TOP or b > SAFE_BOTTOM]
+        if bad:
+            raise ValueError(
+                f"{scene}: key objects in the caption bands (keep y between {SAFE_TOP:.0f} "
+                f"and {SAFE_BOTTOM:.0f}): {', '.join(bad)}"
+            )
 
     def _p(self, pts: list[Point]) -> list[tuple[float, float]]:
         return [(x * S, y * S) for x, y in pts]
@@ -87,6 +104,7 @@ class Canvas:
             self.d.line([(0, y), (W * S, y)], fill=c)
 
     def save(self, name: str) -> Path:
+        self.check_keys(name)
         out = self.img.resize((W, H), Image.Resampling.LANCZOS).convert("RGB")
         path = HERE / f"{name}.png"
         out.quantize(colors=128, dither=Image.Dither.NONE).save(path, optimize=True)
@@ -123,6 +141,7 @@ def car_side(
     bottom = ground - r * 0.55
     top = bottom - L * (0.2 if suv else 0.17)
     roof = top - L * (0.2 if suv else 0.16)
+    cv.key("car", roof - (8 if suv else 0), ground)
     cv.rect(x, top, x + L, bottom, color, r=L * 0.06)
     cabin = [
         (X(0.12 if suv else 0.2), top + 2),
@@ -169,6 +188,9 @@ def car_side(
 def car_top(cv: Canvas, cx: float, cy: float, length: float, color: RGB, angle: float = 0) -> None:
     """A flat top-down car centred at (cx, cy), pointing up, rotated by angle degrees."""
     L, Wd = length, length * 0.48
+    a = math.radians(angle)
+    half = L / 2 * abs(math.cos(a)) + Wd / 2 * abs(math.sin(a))
+    cv.key("car", cy - half, cy + half)
     layer = Image.new("RGBA", (int(L * 1.6 * S), int(L * 1.6 * S)), (0, 0, 0, 0))
     sub = Canvas.__new__(Canvas)
     sub.img, sub.d = layer, ImageDraw.Draw(layer)
@@ -249,7 +271,7 @@ def skyline(cv: Canvas, ground: float) -> None:
     x = -20.0
     while x < W:
         w = rnd.randint(50, 110)
-        h = rnd.randint(70, 230)
+        h = rnd.randint(60, 200)
         col = rnd.choice([(150, 170, 186), (132, 154, 172), (166, 182, 194)])
         cv.rect(x, ground - h, x + w, ground, col)
         for wy in range(int(ground - h + 14), int(ground - 14), 22):
@@ -259,178 +281,169 @@ def skyline(cv: Canvas, ground: float) -> None:
         x += w + rnd.randint(4, 24)
     # One tall tower with a spire.
     cv.poly(
-        [(700, ground), (722, ground - 330), (738, ground - 330), (760, ground)], (120, 142, 160)
+        [(700, ground), (722, ground - 220), (738, ground - 220), (760, ground)], (120, 142, 160)
     )
-    cv.line([(730, ground - 330), (730, ground - 380)], (120, 142, 160), 4)
+    cv.line([(730, ground - 220), (730, ground - 250)], (120, 142, 160), 4)
 
 
 # ---------- scenes ----------
+# Key objects live between y = 144 and y = 624; above and below is sky, wall, road or ground.
 
 
 def traffic() -> Canvas:
     cv = Canvas()
-    cv.gradient(0, 480, (170, 212, 226), (246, 228, 200))
-    sun(cv, 1010, 150, 60)
-    skyline(cv, 480)
-    cv.rect(0, 470, W, H, ASPHALT)
-    cv.rect(0, 470, W, 482, (200, 196, 186))
+    cv.gradient(0, 400, (170, 212, 226), (246, 228, 200))
+    sun(cv, 1010, 250, 50)
+    skyline(cv, 400)
+    cv.rect(0, 392, W, H, ASPHALT)
+    cv.rect(0, 392, W, 402, (200, 196, 186))
     for x in range(0, W, 110):
-        cv.rect(x, 628, x + 60, 636, SAND)
+        cv.rect(x, 516, x + 60, 523, SAND)
     rnd = random.Random(3)
     x = -60.0
     while x < W:  # back lane, smaller and closer together
-        L = rnd.randint(165, 190)
-        car_side(cv, x, 610, L, rnd.choice(CAR_COLORS), suv=rnd.random() < 0.3, brake=True)
+        L = rnd.randint(150, 172)
+        car_side(cv, x, 505, L, rnd.choice(CAR_COLORS), suv=rnd.random() < 0.3, brake=True)
         x += L + 14
     x = -110.0
     while x < W:
-        L = rnd.randint(225, 255)
-        car_side(cv, x, 780, L, rnd.choice(CAR_COLORS), suv=rnd.random() < 0.3, brake=True)
+        L = rnd.randint(205, 230)
+        car_side(cv, x, 616, L, rnd.choice(CAR_COLORS), suv=rnd.random() < 0.3, brake=True)
         x += L + 16
+    cv.rect(0, 628, W, 640, (200, 196, 186))  # kerb, then a plain pavement under the cars
+    cv.rect(0, 640, W, H, (186, 180, 170))
     return cv
 
 
 def showroom() -> Canvas:
     cv = Canvas((236, 230, 218))
-    cv.rect(0, 0, W, 470, (238, 232, 220))
+    cv.rect(0, 0, W, 150, (214, 206, 192))  # ceiling: plain, captions go here
     for col in range(5):  # big windows
         x0 = 70 + col * 216
-        cv.rect(x0, 70, x0 + 196, 420, (186, 216, 226))
-        cv.rect(x0, 70, x0 + 196, 80, (214, 206, 192))
-        cv.poly([(x0 + 30, 420), (x0 + 110, 70), (x0 + 150, 70), (x0 + 70, 420)], (206, 228, 236))
-    cv.rect(0, 0, W, 60, (214, 206, 192))
-    cv.rect(0, 470, W, H, (214, 210, 204))
+        cv.rect(x0, 170, x0 + 196, 400, (186, 216, 226))
+        cv.poly([(x0 + 30, 400), (x0 + 110, 170), (x0 + 150, 170), (x0 + 70, 400)], (206, 228, 236))
+    cv.rect(0, 410, W, H, (214, 210, 204))
     for i in range(-8, 9):  # floor tiles in perspective
-        cv.line([(600 + i * 40, 470), (600 + i * 170, H)], (200, 196, 190), 2)
-    for y in (520, 590, 680):
-        cv.line([(0, y), (W, y)], (200, 196, 190), 2)
-    for lx in (260, 600, 940):  # spotlights
-        cv.rect(lx - 26, 60, lx + 26, 86, CHARCOAL, r=8)
+        cv.line([(600 + i * 40, 410), (600 + i * 170, H)], (204, 200, 194), 2)
+    for y in (450, 520, 700):
+        cv.line([(0, y), (W, y)], (204, 200, 194), 2)
+    for lx in (260, 600, 940):  # spotlights hang just under the ceiling
+        cv.rect(lx - 26, 150, lx + 26, 172, CHARCOAL, r=8)
         cv.overlay(
             lambda o, lx=lx: o.poly(
-                [(lx - 22, 86), (lx + 22, 86), (lx + 170, 680), (lx - 170, 680)],
+                [(lx - 22, 172), (lx + 22, 172), (lx + 160, 590), (lx - 160, 590)],
                 (255, 246, 210, 60),
             ),
             blur=10,
         )
-    cv.ellipse(600, 700, 360, 62, (180, 176, 170))
-    cv.ellipse(600, 690, 350, 56, (250, 248, 244))
-    car_side(cv, 330, 690, 540, (196, 58, 52))
-    cv.overlay(lambda o: o.ellipse(600, 692, 280, 14, (0, 0, 0, 70)), blur=6)
-    sparkle = [(470, 470), (760, 450), (900, 540)]
-    for sx, sy in sparkle:
-        cv.poly(
-            [
-                (sx, sy - 22),
-                (sx + 6, sy - 6),
-                (sx + 22, sy),
-                (sx + 6, sy + 6),
-                (sx, sy + 22),
-                (sx - 6, sy + 6),
-                (sx - 22, sy),
-                (sx - 6, sy - 6),
-            ],
-            (255, 255, 255),
-        )
-    cv.rect(1040, 470, 1050, 700, (120, 120, 120))  # price stand, no numbers on it
-    cv.rect(990, 400, 1100, 480, ORANGE, r=10)
+    cv.key("platform", 540, 612)
+    cv.ellipse(600, 586, 350, 26, (180, 176, 170))
+    cv.ellipse(600, 578, 340, 22, (250, 248, 244))
+    car_side(cv, 360, 584, 480, (196, 58, 52))
+    cv.overlay(lambda o: o.ellipse(600, 584, 250, 10, (0, 0, 0, 70)), blur=6)
+    for sx, sy in [(480, 360), (740, 340), (880, 420)]:
+        pts = [(0, -22), (6, -6), (22, 0), (6, 6), (0, 22), (-6, 6), (-22, 0), (-6, -6)]
+        cv.poly([(sx + dx, sy + dy) for dx, dy in pts], (255, 255, 255))
+    cv.key("price stand", 320, 600)
+    cv.rect(1040, 380, 1050, 600, (120, 120, 120))  # price stand, no numbers on it
+    cv.rect(990, 320, 1100, 400, ORANGE, r=10)
     for i in range(3):
-        cv.rect(1006, 414 + i * 20, 1084 - i * 18, 424 + i * 20, SAND, r=4)
+        cv.rect(1006, 334 + i * 20, 1084 - i * 18, 344 + i * 20, SAND, r=4)
     for px in (70, 1150):  # plants
-        cv.rect(px - 34, 640, px + 34, 720, GREEN, r=6)
+        cv.key("plant", 440, 610)
+        cv.rect(px - 34, 530, px + 34, 610, GREEN, r=6)
         for a in (-60, -30, 0, 30, 60):
             r = math.radians(a - 90)
-            cv.line(
-                [(px, 640), (px + math.cos(r) * 80, 640 + math.sin(r) * 100)], (60, 140, 80), 14
-            )
+            cv.line([(px, 530), (px + math.cos(r) * 70, 530 + math.sin(r) * 88)], (60, 140, 80), 14)
     return cv
 
 
 def fuel_station() -> Canvas:
     cv = Canvas()
-    cv.gradient(0, 520, (164, 208, 224), (248, 230, 196))
-    sun(cv, 170, 140, 56)
-    dune(cv, 520, 18, 120, 0.5, (230, 200, 150))
-    cv.rect(0, 540, W, H, (222, 190, 140))
-    cv.poly([(250, 800), (330, 540), (870, 540), (950, 800)], ASPHALT)
+    cv.gradient(0, 470, (164, 208, 224), (248, 230, 196))
+    sun(cv, 170, 240, 46)
+    dune(cv, 470, 16, 120, 0.5, (230, 200, 150))
+    cv.rect(0, 486, W, H, (222, 190, 140))
+    cv.poly([(220, 800), (330, 486), (870, 486), (980, 800)], ASPHALT)
     # Canopy and pillars.
-    cv.rect(210, 180, 990, 250, GREEN, r=8)
-    cv.rect(210, 236, 990, 252, ORANGE)
-    cv.rect(230, 252, 970, 262, shade(GREEN, 0.7))
+    cv.key("canopy", 170, 262)
+    cv.rect(210, 170, 990, 236, GREEN, r=8)
+    cv.rect(210, 224, 990, 240, ORANGE)
+    cv.rect(230, 240, 970, 250, shade(GREEN, 0.7))
     for px in (330, 870):
-        cv.rect(px - 16, 262, px + 16, 640, (226, 226, 222))
+        cv.rect(px - 16, 250, px + 16, 590, (226, 226, 222))
     # Two pumps.
     for px in (460, 740):
-        cv.rect(px - 50, 420, px + 50, 640, (246, 246, 242), r=10)
-        cv.rect(px - 50, 420, px + 50, 450, GREEN, r=10)
-        cv.rect(px - 34, 470, px + 34, 520, CHARCOAL, r=6)
-        cv.rect(px - 26, 478, px + 26, 492, (120, 220, 170), r=3)
-        cv.rect(px - 50, 620, px + 50, 640, shade(GREEN, 0.7))
-        cv.rect(px + 50, 520, px + 66, 570, CHARCOAL, r=4)
-        cv.line([(px + 58, 570), (px + 90, 640), (px + 140, 600)], CHARCOAL, 7)
-    car_side(cv, 560, 760, 360, (52, 95, 160), suv=True, facing=-1)
+        cv.key("pump", 370, 590)
+        cv.rect(px - 46, 370, px + 46, 580, (246, 246, 242), r=10)
+        cv.rect(px - 46, 370, px + 46, 398, GREEN, r=10)
+        cv.rect(px - 32, 414, px + 32, 460, CHARCOAL, r=6)
+        cv.rect(px - 24, 422, px + 24, 434, (120, 220, 170), r=3)
+        cv.rect(px - 46, 562, px + 46, 580, shade(GREEN, 0.7))
+        cv.rect(px + 46, 460, px + 62, 506, CHARCOAL, r=4)
+        cv.line([(px + 54, 506), (px + 84, 570), (px + 130, 536)], CHARCOAL, 7)
+    car_side(cv, 600, 612, 320, (52, 95, 160), suv=True, facing=-1)
     # Price pylon without numbers: an orange panel and a fuel-drop sign.
-    cv.rect(1080, 230, 1096, 560, (200, 200, 196))
-    cv.rect(1020, 150, 1156, 330, GREEN, r=12)
-    cv.circle(1088, 222, 34, ORANGE)
-    cv.poly([(1088, 168), (1110, 222), (1066, 222)], ORANGE)
+    cv.key("pylon", 170, 330)
+    cv.rect(1080, 300, 1096, 500, (200, 200, 196))
+    cv.rect(1020, 170, 1156, 330, GREEN, r=12)
+    cv.circle(1088, 234, 30, ORANGE)
+    cv.poly([(1088, 186), (1108, 234), (1068, 234)], ORANGE)
     for i in range(2):
-        cv.rect(1040, 266 + i * 30, 1136, 286 + i * 30, SAND, r=5)
-    palm(cv, 90, 560, 260)
+        cv.rect(1040, 274 + i * 26, 1136, 290 + i * 26, SAND, r=5)
+    palm(cv, 90, 500, 250)
     return cv
 
 
 def desert_drive() -> Canvas:
     cv = Canvas()
-    cv.gradient(0, 600, (150, 196, 220), (252, 222, 170))
-    sun(cv, 900, 230, 80)
-    dune(cv, 450, 40, 160, 1.0, (236, 196, 136))
+    cv.gradient(0, 560, (150, 196, 220), (252, 222, 170))
+    sun(cv, 920, 270, 70)
+    dune(cv, 410, 36, 160, 1.0, (236, 196, 136))
     # A camel on the far dune.
-    cx, cy = 300, 420
+    cx, cy = 300, 374
     camel = (150, 104, 60)
+    cv.key("camel", cy - 50, cy + 52)
     cv.ellipse(cx, cy, 46, 22, camel)
     cv.ellipse(cx - 6, cy - 22, 20, 18, camel)
     cv.line([(cx + 38, cy - 6), (cx + 64, cy - 40), (cx + 78, cy - 44)], camel, 12)
     for lx in (-30, -14, 22, 36):
         cv.line([(cx + lx, cy + 10), (cx + lx, cy + 52)], camel, 7)
-    dune(cv, 560, 50, 210, 2.2, (226, 180, 116))
-    dune(cv, 690, 60, 260, 0.2, (212, 160, 96))
+    dune(cv, 500, 44, 210, 2.2, (226, 180, 116))
+    dune(cv, 650, 40, 260, 0.2, (212, 160, 96))
     # SUV climbing the near dune, tilted, with dust behind it.
     layer = Canvas.__new__(Canvas)
     layer.img = Image.new("RGBA", (W * S, H * S), (0, 0, 0, 0))
     layer.d = ImageDraw.Draw(layer.img)
-    car_side(layer, 470, 690, 330, (236, 236, 232), suv=True)
-    tilted = layer.img.rotate(9, center=(635 * S, 680 * S), resample=Image.Resampling.BICUBIC)
+    car_side(layer, 480, 560, 300, (236, 236, 232), suv=True)
+    tilted = layer.img.rotate(9, center=(630 * S, 550 * S), resample=Image.Resampling.BICUBIC)
+    cv.key("suv (tilted)", 400, 590)
 
     def dust(o: Canvas) -> None:
-        for i, (dx, dy, r) in enumerate(
-            [(430, 650, 50), (370, 620, 64), (300, 600, 70), (230, 590, 60), (400, 680, 40)]
-        ):
-            o.circle(dx, dy, r, (240, 214, 170, 200 - i * 25))
+        for i, (dx, dy) in enumerate([(450, 540), (390, 510), (320, 494), (250, 486), (420, 566)]):
+            o.circle(dx, dy, (46, 58, 62, 52, 36)[i], (240, 214, 170, 200 - i * 25))
 
     cv.overlay(dust, blur=4)
     cv.img.alpha_composite(tilted)
-    palm(cv, 1100, 660, 200)
+    palm(cv, 1100, 600, 190)
     return cv
 
 
 def parking() -> Canvas:
     cv = Canvas(ASPHALT)
-    cv.rect(0, 0, W, 120, (180, 176, 168))  # pavement and planters at the edges
-    cv.rect(0, 680, W, H, (180, 176, 168))
-    for x in range(40, W, 260):
-        cv.rect(x, 30, x + 120, 90, (80, 140, 90), r=20)
-        cv.rect(x + 20, 710, x + 140, 770, (80, 140, 90), r=20)
+    cv.rect(0, 0, W, 150, (180, 176, 168))  # plain pavement at both edges: captions go there
+    cv.rect(0, 630, W, H, (180, 176, 168))
     stall = 120
-    rows = [(140, 330), (470, 660)]
-    for y0, y1 in rows:
+    rows = [(160, 320), (466, 626)]
+    line = (240, 240, 236)
+    for r, (y0, y1) in enumerate(rows):
         for i in range(11):
-            x = 0 + i * stall
-            cv.rect(x - 3, y0, x + 3, y1, (240, 240, 236))
-        cv.rect(0, y0 if y0 > 200 else y1 - 3, W, (y0 if y0 > 200 else y1 - 3) + 6, (240, 240, 236))
+            cv.rect(i * stall - 3, y0, i * stall + 3, y1, line)
+        edge = y1 - 3 if r == 0 else y0 - 3  # the line along the driving lane
+        cv.rect(0, edge, W, edge + 6, line)
     for x in (250, 650, 1050):  # lane arrows
-        cv.rect(x - 70, 396, x + 30, 404, (240, 240, 236))
-        cv.poly([(x + 30, 384), (x + 70, 400), (x + 30, 416)], (240, 240, 236))
+        cv.rect(x - 70, 389, x + 30, 397, line)
+        cv.poly([(x + 30, 377), (x + 70, 393), (x + 30, 409)], line)
     rnd = random.Random(11)
     empty = {(0, 4), (1, 7), (0, 9)}
     for r, (y0, y1) in enumerate(rows):
@@ -441,12 +454,12 @@ def parking() -> Canvas:
                 cv,
                 i * stall + stall / 2,
                 (y0 + y1) / 2,
-                160,
+                136,
                 rnd.choice(CAR_COLORS),
                 angle=rnd.uniform(-3, 3) + (180 if r == 0 else 0),
             )
     # The one car parked across two stalls.
-    car_top(cv, 3 * stall, 565, 170, ORANGE, angle=-62)
+    car_top(cv, 3 * stall, 540, 146, ORANGE, angle=-62)
     return cv
 
 

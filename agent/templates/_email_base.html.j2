@@ -65,7 +65,7 @@
   {#- Stories -#}
   {% for s in stories %}
   <tr><td class="pad sheet" bgcolor="#FFFFFF" style="background:#FFFFFF;padding:20px 24px 8px;">
-    <a href="{{ s.source_url }}" style="text-decoration:none;"><img src="{{ s.image }}" width="552" alt="{{ s.headline }}" style="width:100%;max-width:552px;border-radius:8px;"></a>
+    <a href="{{ s.source_url }}" style="text-decoration:none;"><img src="{{ s.image }}" width="552" alt="{{ s.card_alt }}" style="width:100%;max-width:552px;border-radius:8px;"></a>
     <h2 class="h2 ink" style="margin:18px 0 8px;font-family:{{ font }};font-size:22px;line-height:32px;font-weight:700;color:{{ c.text }};text-align:{{ start }};">
       <span style="color:{{ c.accent }};">{{ s.position }}.</span> {{ s.headline }}
     </h2>

@@ -17,3 +17,8 @@
 #   teaser_en: This week's puzzle is ready. Can you solve it?
 #   button_ar: العب الآن
 #   button_en: Play now
+#
+# Card label and icon for each topic_type in sector.yaml (icons: alert, drop, tag, star,
+# bolt, gavel, factory, chart, info). A topic with no entry shows "خبر / News" and info.
+# topics:
+#   other: {ar: خبر, en: News, icon: info}

@@ -83,6 +83,7 @@ class StoryDraft:
     en: Written
     source_domain: str = ""  # the link's domain, for the "add it to outlets.yaml" message
     country: str = ""  # where the story happens (2-letter code from the rank step), "" unknown
+    topic_type: str = "other"  # from the rank step; the card shows its label
 
     def written(self, lang: str) -> Written:
         return self.ar if lang == "ar" else self.en
@@ -381,6 +382,35 @@ def missing_numbers(body: str, article: str) -> list[str]:
         if not ok and token not in missing:
             missing.append(token)
     return missing
+
+
+# ---------- number format ----------
+# One format everywhere: Western digits, thousands commas (3,700), a decimal point (3.16).
+# A four-digit number from 1900 to 2099 is read as a year and left alone.
+
+_ARABIC_DIGITS = re.compile(r"[٠-٩۰-۹٫٬]")
+_LONG_INT = re.compile(r"(?<![\d.,])\d{4,}(?!\d)")
+_GROUPED = re.compile(r"(?<![\d.,])\d+(?:,\d+)+(?:\.\d+)?(?![\d,])")
+
+
+def _is_year(digits: str) -> bool:
+    return len(digits) == 4 and 1900 <= int(digits) <= 2099
+
+
+def format_numbers(text: str) -> str:
+    """Western digits and thousands commas: '٣٧٠٠' and '3700' -> '3,700'. Years stay as they are."""
+    text = to_western_digits(text)
+    return _LONG_INT.sub(
+        lambda m: m.group(0) if _is_year(m.group(0)) else f"{int(m.group(0)):,}", text
+    )
+
+
+def badly_formatted_numbers(text: str) -> list[str]:
+    """Numbers not in the house format: Arabic-Indic digits, no thousands commas, wrong groups."""
+    bad = [m.group(0) for m in re.finditer(r"[٠-٩۰-۹٫٬][٠-٩۰-۹٫٬0-9.,]*", text)]
+    bad += [m.group(0) for m in _LONG_INT.finditer(text) if not _is_year(m.group(0))]
+    bad += [m.group(0) for m in _GROUPED.finditer(text) if not _THOUSANDS.fullmatch(m.group(0))]
+    return list(dict.fromkeys(bad))
 
 
 # ---------- currencies ----------
@@ -879,6 +909,23 @@ def check_numbers(stories: Sequence[StoryDraft], rep: CheckReport) -> None:
                     )
 
 
+def check_number_format(stories: Sequence[StoryDraft], rep: CheckReport) -> None:
+    rep.ran.append("number-format")
+    for s in stories:
+        for lang in ("ar", "en"):
+            w = s.written(lang)
+            for where, text in (("headline", w.headline), ("body", w.body)):
+                bad = badly_formatted_numbers(text)
+                if bad:
+                    rep.add(
+                        "fail",
+                        "number-format",
+                        f"{where} numbers not written like 3,700 or 3.16: {', '.join(bad)}",
+                        s.position,
+                        lang,
+                    )
+
+
 def check_sources(stories: Sequence[StoryDraft], rep: CheckReport) -> None:
     rep.ran.append("source")
     for s in stories:
@@ -1090,6 +1137,7 @@ def run_checks(
     check_links(stories, status_of, rep)
     check_lengths(stories, rep)
     check_numbers(stories, rep)
+    check_number_format(stories, rep)
     check_currency(stories, rep)
     check_language(stories, rep, extras)
     check_meme(stories, extras, rep)

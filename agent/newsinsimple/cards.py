@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import math
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,11 +24,16 @@ import arabic_reshaper
 from bidi import get_display
 from PIL import Image, ImageDraw, ImageFont
 
+from newsinsimple import keynumber
 from newsinsimple.brand import Brand, BrandError, font_path, load_brand
+from newsinsimple.keynumber import KeyNumber
 
 CARD_SIZE = (1200, 630)
 CARD_MAX_BYTES = 150 * 1024
 MEME_MAX_BYTES = 300 * 1024
+# Meme captions sit in these bands (share of the height); scenes keep them free of key objects.
+MEME_TOP_BAND = 0.18
+MEME_BOTTOM_BAND = 0.22
 LOGO_SIZE = (480, 112)  # shown at 240x56 in the email
 LANGS = ("ar", "en")
 SOURCE_LABEL = {"ar": "المصدر", "en": "Source"}
@@ -175,41 +181,206 @@ def draw_pattern(img: Image.Image, brand: Brand) -> None:
 # ---------- cards ----------
 
 
-def render_card(headline: str, source: str, number: int, name: str, lang: str, brand: Brand):
-    """One 1200x630 story card."""
+# ---------- icons ----------
+
+
+def icon_image(kind: str, size: int, color: Color) -> Image.Image:
+    """A flat topic icon (brand.ICONS) on a transparent square, drawn at 4x for smooth edges."""
+    k = size * 4
+    img = Image.new("RGBA", (k, k), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    fill, clear = (*color, 255), (0, 0, 0, 0)
+
+    def P(*pts: float) -> list[tuple[float, float]]:  # unit coordinates to pixels
+        return [(pts[i] * k, pts[i + 1] * k) for i in range(0, len(pts), 2)]
+
+    def box(x0: float, y0: float, x1: float, y1: float) -> tuple[float, ...]:
+        return (x0 * k, y0 * k, x1 * k, y1 * k)
+
+    if kind == "alert":
+        d.polygon(P(0.5, 0.06, 0.96, 0.9, 0.04, 0.9), fill=fill)
+        d.rounded_rectangle(box(0.44, 0.32, 0.56, 0.64), radius=k * 0.05, fill=clear)
+        d.ellipse(box(0.44, 0.7, 0.56, 0.82), fill=clear)
+    elif kind == "drop":
+        d.ellipse(box(0.2, 0.34, 0.8, 0.94), fill=fill)
+        d.polygon(P(0.5, 0.04, 0.22, 0.56, 0.78, 0.56), fill=fill)
+    elif kind == "tag":
+        d.polygon(P(0.06, 0.5, 0.48, 0.08, 0.92, 0.08, 0.92, 0.52, 0.5, 0.94), fill=fill)
+        d.ellipse(box(0.66, 0.2, 0.8, 0.34), fill=clear)
+    elif kind == "star":
+        pts = []
+        for i in range(10):
+            r = 0.46 if i % 2 == 0 else 0.2
+            a = math.radians(-90 + i * 36)
+            pts += [0.5 + r * math.cos(a), 0.54 + r * math.sin(a)]
+        d.polygon(P(*pts), fill=fill)
+    elif kind == "bolt":
+        d.polygon(
+            P(0.6, 0.02, 0.16, 0.56, 0.46, 0.56, 0.36, 0.98, 0.84, 0.4, 0.54, 0.4, 0.66, 0.02),
+            fill=fill,
+        )
+    elif kind == "gavel":
+        head = Image.new("RGBA", (k, k), (0, 0, 0, 0))
+        hd = ImageDraw.Draw(head)
+        hd.rounded_rectangle(box(0.14, 0.26, 0.66, 0.48), radius=k * 0.04, fill=fill)
+        hd.rectangle(box(0.34, 0.46, 0.46, 0.9), fill=fill)
+        img.alpha_composite(head.rotate(40, center=(k * 0.4, k * 0.45), resample=Image.BICUBIC))
+        d.rounded_rectangle(box(0.5, 0.84, 0.96, 0.96), radius=k * 0.03, fill=fill)
+    elif kind == "factory":
+        d.polygon(
+            P(
+                0.04,
+                0.94,
+                0.04,
+                0.42,
+                0.3,
+                0.6,
+                0.3,
+                0.42,
+                0.56,
+                0.6,
+                0.56,
+                0.42,
+                0.96,
+                0.62,
+                0.96,
+                0.94,
+            ),
+            fill=fill,
+        )
+        d.rectangle(box(0.74, 0.1, 0.86, 0.6), fill=fill)
+        for x in (0.14, 0.4, 0.66):
+            d.rectangle(box(x, 0.72, x + 0.12, 0.82), fill=clear)
+    elif kind == "chart":
+        for x, top in ((0.08, 0.6), (0.38, 0.4), (0.68, 0.14)):
+            d.rounded_rectangle(box(x, top, x + 0.24, 0.94), radius=k * 0.03, fill=fill)
+    else:  # info
+        d.ellipse(box(0.04, 0.04, 0.96, 0.96), fill=fill)
+        d.ellipse(box(0.43, 0.2, 0.57, 0.34), fill=clear)
+        d.rounded_rectangle(box(0.43, 0.42, 0.57, 0.8), radius=k * 0.04, fill=clear)
+    return img.resize((size, size), Image.Resampling.LANCZOS)
+
+
+def paste_icon(img: Image.Image, kind: str, x: float, y: float, size: int, color: Color) -> None:
+    icon = icon_image(kind, size, color)
+    img.paste(icon, (round(x), round(y)), icon)
+
+
+# ---------- cards ----------
+
+
+@dataclass(frozen=True)
+class CardFacts:
+    """What one card shows besides the source: a topic label and icon, and the key number."""
+
+    label: str
+    icon: str
+    number: KeyNumber | None
+
+    @property
+    def alt(self) -> str:
+        return f"{self.label}: {self.number.text}" if self.number else self.label
+
+
+def card_facts(content: dict[str, Any], brand: Brand) -> dict[tuple[int, str], CardFacts]:
+    """Card facts for every story and language. Raises CardError if a key number is not in
+    its story body (it never should be: it is taken from there)."""
+    out: dict[tuple[int, str], CardFacts] = {}
+    for i, en_story in enumerate(content["en"]["stories"]):
+        stories = {lang: content[lang]["stories"][i] for lang in LANGS}
+        numbers = keynumber.pick({lang: (s["headline"], s["body"]) for lang, s in stories.items()})
+        topic = brand.topic(str(en_story.get("topic_type") or "other"))
+        for lang, s in stories.items():
+            kn = numbers[lang]
+            if kn is not None and not keynumber.in_body(kn, s["body"]):
+                raise CardError(f"story {s['position']} ({lang}): {kn.text} is not in the body")
+            out[(int(s["position"]), lang)] = CardFacts(topic.label(lang), topic.icon, kn)
+    return out
+
+
+def _draw_key_number(
+    draw: ImageDraw.ImageDraw,
+    kn: KeyNumber,
+    lang: str,
+    box: tuple[int, int],
+    baseline: int,
+    color: Color,
+    unit_color: Color,
+) -> None:
+    """The number very large; currency or scale words a third of its size, on one baseline."""
+    width = box[1] - box[0]
+    gap = 22
+    for size in range(240, 95, -6):
+        big, small = font("bold", size), font("semibold", max(34, int(size * 0.34)))
+        before = shape(kn.prefix, lang) if kn.prefix else ""
+        after = shape(kn.suffix, lang) if kn.suffix else ""
+        # Visual order, left to right. Arabic reads the unit after (left of) the number.
+        pieces = [(before, small, unit_color), (kn.number, big, color), (after, small, unit_color)]
+        if lang == "ar":
+            pieces.reverse()
+        pieces = [p for p in pieces if p[0]]
+        total = sum(f.getlength(t) for t, f, _ in pieces) + gap * (len(pieces) - 1)
+        if total <= width:
+            break
+    x = box[1] - total if lang == "ar" else box[0]
+    for text, fnt, col in pieces:
+        draw.text((x, baseline), text, font=fnt, fill=col, anchor="ls")
+        x += fnt.getlength(text) + gap
+
+
+def render_card(facts: CardFacts, source: str, number: int, name: str, lang: str, brand: Brand):
+    """One 1200x630 story card: topic, the key number very large, the source small.
+    Without a key number: the topic label large with its icon."""
     w, h = CARD_SIZE
     margin = 72
     primary, sand, accent = brand.rgb("primary"), brand.rgb("background"), brand.rgb("accent")
+    white = (255, 255, 255)
     img = Image.new("RGB", CARD_SIZE, primary)
     draw_pattern(img, brand)
     draw = ImageDraw.Draw(img)
     rtl = lang == "ar"
+    box = (margin, w - margin)
 
     # Story number in an accent circle on the start side; the newsletter name on the other.
     d = 104
     cx = w - margin - d if rtl else margin
     cy = 56
     draw.ellipse((cx, cy, cx + d, cy + d), fill=accent)
-    num_font = font("bold", 60)
-    draw_line(draw, str(number), num_font, cy + 6, "en", (cx, cx + d), (255, 255, 255), "center")
-    name_font = font("semibold", 30)
+    draw_line(draw, str(number), font("bold", 60), cy + 6, "en", (cx, cx + d), white, "center")
     name_box = (margin, w - margin - d - 40) if rtl else (margin + d + 40, w - margin)
-    draw_line(draw, name, name_font, cy + 30, lang, name_box, sand, align="end")
+    draw_line(draw, name, font("semibold", 30), cy + 30, lang, name_box, sand, align="end")
 
-    # Headline: large, bold, up to 3 lines, centred in the middle band.
-    box = (margin, w - margin)
-    head = fit(headline, "bold", range(84, 47, -4), box[1] - box[0], 3, lang, leading=1.32)
-    top, bottom = 190, 520
-    block = head.line_height * len(head.lines)
-    y = top + max(0, (bottom - top - block) / 2) - head.font.size * 0.18
-    for line in head.lines:
-        draw_line(draw, line, head.font, y, lang, box, sand)
-        y += head.line_height
+    if facts.number is not None:
+        # Topic pill (icon + label) above the number, on the start side.
+        label_font = font("semibold", 34)
+        label = shape(facts.label, lang)
+        icon, pad, ph = 38, 22, 66
+        pw = pad + icon + 14 + label_font.getlength(label) + pad
+        px = box[1] - pw if rtl else box[0]
+        py = 214
+        draw.rounded_rectangle((px, py, px + pw, py + ph), radius=ph // 2, fill=accent)
+        ix = px + pw - pad - icon if rtl else px + pad
+        paste_icon(img, facts.icon, ix, py + (ph - icon) / 2, icon, white)
+        tx = px + pad if rtl else px + pad + icon + 14
+        draw.text((tx, py + ph / 2), label, font=label_font, fill=white, anchor="lm")
+        _draw_key_number(draw, facts.number, lang, box, 500, sand, mix(sand, primary, 0.15))
+    else:
+        # Label large with a big icon disc on the end side.
+        disc = 220
+        dx = box[0] if rtl else box[1] - disc
+        dy = 370 - disc // 2
+        draw.ellipse((dx, dy, dx + disc, dy + disc), fill=accent)
+        paste_icon(img, facts.icon, dx + 45, dy + 45, disc - 90, white)
+        text_box = (box[0] + disc + 48, box[1]) if rtl else (box[0], box[1] - disc - 48)
+        f = fit(facts.label, "bold", range(128, 63, -4), text_box[1] - text_box[0], 2, lang)
+        y = 370 - f.line_height * len(f.lines) / 2 - f.font.size * 0.12
+        for line in f.lines:
+            draw_line(draw, line, f.font, y, lang, text_box, sand)
+            y += f.line_height
 
     # Source, small, above a lane-marking strip at the bottom edge.
-    src_font = font("regular", 28)
     src = f"{SOURCE_LABEL[lang]}: {source}"
-    draw_line(draw, src, src_font, 540, lang, box, mix(sand, primary, 0.25))
+    draw_line(draw, src, font("regular", 28), 548, lang, box, mix(sand, primary, 0.25))
     strip = 14
     draw.rectangle((0, h - strip, w, h), fill=brand.rgb("text"))
     for x in range(20, w, 90):
@@ -250,20 +421,40 @@ def meme_template(pack_dir: Path, template: str) -> Path:
     return path
 
 
+def _caption_fit(text: str, lang: str, width: int, height: int) -> tuple[Fitted, int, int, int]:
+    """The largest caption (at most 2 lines) whose ink, outline included, fits width x height.
+    Returns it with its outline width and the ink's top and bottom relative to the first line."""
+    for size in range(84, 27, -2):
+        f = fit(text, "bold", range(size, size - 1, -1), width, 2, lang, leading=1.18)
+        stroke = max(3, size // 11)
+        if len(f.lines) > 2:
+            continue
+        boxes = [f.font.getbbox(shape(x, lang), stroke_width=stroke) for x in f.lines]
+        top = boxes[0][1]
+        bottom = (len(f.lines) - 1) * f.line_height + boxes[-1][3]
+        widest = max(b[2] - b[0] for b in boxes)
+        if bottom - top <= height and widest <= width:
+            return f, stroke, top, bottom
+    raise CardError(f"meme caption too long to fit its band: {text!r}")
+
+
 def render_meme(template: Path, top: str, bottom: str, lang: str) -> Image.Image:
-    """Caption top and bottom in white bold text with a black outline, centred."""
+    """Caption top and bottom in white bold text with a black outline, centred. Each caption
+    stays inside its band (MEME_TOP_BAND, MEME_BOTTOM_BAND), which the scenes keep clear."""
     img = Image.open(template).convert("RGB")
     w, h = img.size
     draw = ImageDraw.Draw(img)
-    pad = 36
-    box = (pad, w - pad)
-    for text, at_top in ((top, True), (bottom, False)):
+    pad = 16
+    box = (pad + 8, w - pad - 8)
+    bands = ((top, 0, int(h * MEME_TOP_BAND)), (bottom, int(h * (1 - MEME_BOTTOM_BAND)), h))
+    for text, y0, y1 in bands:
         if not text.strip():
             continue
-        f = fit(text, "bold", range(76, 39, -4), w - 2 * pad, 2, lang, leading=1.25)
-        stroke = max(3, f.font.size // 11)
-        block = f.line_height * len(f.lines)
-        y = pad - f.font.size * 0.15 if at_top else h - pad - block
+        f, stroke, ink_top, ink_bottom = _caption_fit(
+            text, lang, box[1] - box[0], y1 - y0 - 2 * pad
+        )
+        # Centre the ink in the band.
+        y = y0 + (y1 - y0 - (ink_bottom - ink_top)) / 2 - ink_top
         for line in f.lines:
             draw_line(
                 draw,
@@ -318,12 +509,13 @@ def build_images(
 ) -> list[Path]:
     """Every image of one issue. Returns the files written."""
     written: list[Path] = []
+    facts = card_facts(content, brand)
     for lang in LANGS:
         edition = content[lang]
         name = edition["newsletter_name"]
         for story in edition["stories"]:
             n = int(story["position"])
-            img = render_card(story["headline"], story["source_name"], n, name, lang, brand)
+            img = render_card(facts[(n, lang)], story["source_name"], n, name, lang, brand)
             written.append(save_png(img, card_path(out_dir, n, lang), CARD_MAX_BYTES))
         meme = edition["meme"]
         tpl = meme_template(pack_dir, meme["template"])

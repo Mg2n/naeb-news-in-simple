@@ -6,7 +6,7 @@ Every field has a default, so a blank brand.yaml (as in _template/) still builds
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +39,20 @@ DEFAULT_PUZZLE = {
     "button_en": "Play now",
 }
 
+# Icons drawn in code (cards.py) for a story's topic.
+ICONS = ("alert", "drop", "tag", "star", "bolt", "gavel", "factory", "chart", "info")
+DEFAULT_TOPIC = {"ar": "خبر", "en": "News", "icon": "info"}  # a topic_type with no label
+
+
+@dataclass(frozen=True)
+class Topic:
+    ar: str
+    en: str
+    icon: str
+
+    def label(self, lang: str) -> str:
+        return self.ar if lang == "ar" else self.en
+
 
 class BrandError(ValueError):
     """brand.yaml is invalid. The message lists every problem."""
@@ -52,6 +66,11 @@ class Brand:
     accent: str
     pattern: str
     puzzle: dict[str, str]
+    topics: dict[str, Topic] = field(default_factory=dict)
+
+    def topic(self, topic_type: str) -> Topic:
+        """The label and icon for a topic_type (a generic one when brand.yaml has none)."""
+        return self.topics.get(topic_type) or Topic(**DEFAULT_TOPIC)
 
     def rgb(self, name: str) -> tuple[int, int, int]:
         return hex_to_rgb(getattr(self, name))
@@ -100,7 +119,9 @@ def load_brand(pack_dir: Path) -> Brand:
     unknown = sorted(set(puzzle) - set(DEFAULT_PUZZLE))
     if unknown:
         errors.append(f"puzzle: unknown fields: {', '.join(unknown)}")
-    extra = sorted(set(raw) - {"colors", "pattern", "puzzle"})
+    topics, topic_errors = _topics(raw.get("topics"))
+    errors += topic_errors
+    extra = sorted(set(raw) - {"colors", "pattern", "puzzle", "topics"})
     if extra:
         errors.append(f"unknown fields (typo?): {', '.join(extra)}")
     if errors:
@@ -113,4 +134,26 @@ def load_brand(pack_dir: Path) -> Brand:
         accent=colors["accent"],
         pattern=pattern,
         puzzle=puzzle,
+        topics=topics,
     )
+
+
+def _topics(raw: Any) -> tuple[dict[str, Topic], list[str]]:
+    """topics: {topic_type: {ar, en, icon}} from brand.yaml, and its problems."""
+    if raw is None:
+        return {}, []
+    if not isinstance(raw, dict):
+        return {}, ["topics must map each topic_type to {ar, en, icon}"]
+    topics, errors = {}, []
+    for name, t in raw.items():
+        t = t if isinstance(t, dict) else {}
+        missing = [k for k in ("ar", "en", "icon") if not str(t.get(k) or "").strip()]
+        if missing:
+            errors.append(f"topics.{name} needs: {', '.join(missing)}")
+        elif t["icon"] not in ICONS:
+            errors.append(
+                f"topics.{name}.icon must be one of {', '.join(ICONS)}, not {t['icon']!r}"
+            )
+        else:
+            topics[str(name)] = Topic(str(t["ar"]).strip(), str(t["en"]).strip(), t["icon"])
+    return topics, errors
