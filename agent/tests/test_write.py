@@ -571,3 +571,67 @@ def test_regenerating_an_older_draft_keeps_its_order(
     assert write_issue(cars, week, Timer(), llm=RoutingLLM(), only=3, **ok) == 0
     content = json.loads(path.read_text("utf-8"))
     assert [s["article_id"] for s in content["en"]["stories"]] == [1, 2, 3]
+
+
+# ---------- why it matters: evidence ----------
+
+
+def test_evidence_must_be_a_real_passage_of_the_article() -> None:
+    from newsinsimple.checks import evidence_in
+
+    article = "قالت الإدارة إن المهلة   تنتهي في 23 نوفمبر، ويجب إخراج المركبة أو ترسيمها."
+    assert evidence_in(
+        "«قالت الادارة ان المهلة تنتهي في 23 نوفمبر»", article
+    )  # أ/ا, spaces, quotes
+    assert evidence_in("يجب إخراج المركبة أو ترسيمها.", article)
+    assert not evidence_in("ويجب دفع غرامة على المركبة", article)  # not in the article
+    assert not evidence_in("المهلة تنتهي", article)  # too short to prove anything
+    assert evidence_in("The deadline ends  on 23 November", "the deadline ends on 23 November.")
+
+
+def test_why_without_valid_evidence_is_dropped(cars: Sector) -> None:
+    from newsinsimple.checks import Written
+    from newsinsimple.write import Reply, with_why
+
+    facts = Written("Gulf cars must leave", "The 90-day grace period ended.", "")
+    article = "The 90-day grace period ended. Owners must take the cars out or register them."
+    w, why = with_why(
+        Reply(facts, "Act now to avoid penalties.", "Owners face penalties."), article
+    )
+    assert w.body == "The 90-day grace period ended." and not why.kept
+    assert "DROPPED" in why.line() and "penalties" in why.line()
+    w, why = with_why(
+        Reply(facts, "If you own one, register it.", "Owners must take the cars out or register"),
+        article,
+    )
+    assert w.body == "The 90-day grace period ended. If you own one, register it." and why.kept
+    w, why = with_why(Reply(facts, "", ""), article)
+    assert w.body == facts.body and why.line() == "none written (plain facts only)"
+
+
+def test_write_story_drops_an_unsupported_why_and_reports_it(cars: Sector) -> None:
+    reply = {
+        "headline": "Fuel prices rise 5%",
+        "body": "Saudi Aramco raised fuel prices by 5% on Monday.",
+        "why": "Owners will pay higher fines.",
+        "evidence": "owners will pay higher fines",
+    }
+    res = write_story(QueueLLM(json.dumps(reply)), en_template(cars), PICK, "en")
+    assert res.written.body == "Saudi Aramco raised fuel prices by 5% on Monday."
+    assert res.why and not res.why.kept
+
+
+def test_the_factcheck_runs_on_the_checker_model_not_the_writer(cars: Sector) -> None:
+    prompts = WritePrompts(en_template(cars), factcheck=load_prompt("factcheck.txt", cars))
+    writer = QueueLLM(written("Fuel prices rise", "Aramco raised prices by 5% on Monday."))
+    checker = QueueLLM(fc_reply(("Aramco raised prices by 5%", "new_fact", True, "by 5%")))
+    res = write_story(writer, prompts, PICK, "en", checker=checker)
+    assert len(writer.prompts) == 1 and len(checker.prompts) == 1
+    assert res.claims is not None and res.problems_left == []
+
+
+def test_write_model_defaults_to_ollama_model() -> None:
+    from newsinsimple.config import Settings
+
+    assert Settings(ollama_model="a").writer == "a"
+    assert Settings(ollama_model="a", write_model="b").writer == "b"

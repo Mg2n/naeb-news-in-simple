@@ -111,6 +111,7 @@ def check_env(s: Settings) -> list[Check]:
     ]
     checks.append(Check(True, "env OLLAMA_MODEL", s.ollama_model))
     checks.append(Check(True, "env TRIAGE_MODEL", s.triage_model or f"(not set: {s.ollama_model})"))
+    checks.append(Check(True, "env WRITE_MODEL", s.write_model or f"(not set: {s.ollama_model})"))
     checks.append(Check(s.daily_cap > 0, "env DAILY_CAP", str(s.daily_cap)))
     checks.append(Check(True, "env TIMEZONE", s.timezone))
     checks.append(Check(True, "env SECTOR", s.sector or "(not set: agent/sectors/default.txt)"))
@@ -146,6 +147,8 @@ def run_checks(sector_id: str | None = None) -> list[Check]:
         checks.append(model)
         if s.triage != s.ollama_model:
             checks.append(check_model(s, models, s.triage))
+        if s.writer not in (s.ollama_model, s.triage):
+            checks.append(check_model(s, models, s.writer))
         if model.ok:
             print("  ... timing a 100-word answer (first load can take a minute)", flush=True)
             checks.append(check_generation(s))

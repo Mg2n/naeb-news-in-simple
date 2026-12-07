@@ -8,7 +8,10 @@ Follow the style guide and examples:
 
 Return JSON only:
 - headline: an English headline of 8 words at most.
-- body: at most 60 words (40 to 55 is best). One or two sentences on what happened, then one sentence on why it matters to the reader (who lives in Saudi Arabia or the Gulf). Name only places the article names.
+- body: one or two sentences on what happened (at most 45 words). Name only places the article names.
+- why: one sentence on why it matters to the reader (who lives in Saudi Arabia or the Gulf), at most 20 words.
+- evidence: the article sentence that supports "why", copied word for word in the article's language (Arabic if the article is Arabic). We check that it is in the article: if it is not, "why" is dropped. If no article sentence supports a reason, give "" for both why and evidence: plain facts are better than a guess.
+body and why together are at most 60 words (40 to 55 is best).
 Do not name the source: we add it.
 
 Strict rules:
@@ -20,7 +23,7 @@ Strict rules:
 - If the story happens in a country other than Saudi Arabia, name the country in the headline, so readers do not think it is about their own country.
 - If the article says when something starts or the deadline, give it.
 - If the article gives a website the reader needs (to check, register or apply), write its address exactly as the article does.
-- The "why it matters" sentence tells the reader what changes for them or what to do (pay less, check the VIN, note the date). Not the article's background, and never praise for a product or company: no "great for families", no "comfortable seats". It is a general explanation only, with no new facts (no "higher fines" unless the article says so). Do not say the news applies to people or countries the article does not mention. If the story is about one country, say why it matters to people who live in or visit that country; do not say it applies elsewhere.
+- "why" may only say what the evidence sentence says: no consequence (fines, penalties, removal, lower prices, a date) that the evidence does not state. It tells the reader what changes for them or what to do (pay less, check the VIN, note the date). Not the article's background, and never praise for a product or company: no "great for families", no "comfortable seats". It is a general explanation only, with no new facts (no "higher fines" unless the article says so). Do not say the news applies to people or countries the article does not mention. If the story is about one country, say why it matters to people who live in or visit that country; do not say it applies elsewhere.
 - English only. If the article is in Arabic, write the facts in English; keep names as they are usually spelled in English. Never write Arabic letters as digits (3 for ع, 7 for ح, 2 for ء): Al Laith Al Lamea, not Al Lam3a.
 
 {{sector_notes}}

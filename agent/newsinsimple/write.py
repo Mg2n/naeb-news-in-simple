@@ -49,6 +49,7 @@ from newsinsimple.checks import (
     count_words,
     crosslang,
     domains_in,
+    evidence_in,
     factcheck,
     format_numbers,
     local_problems,
@@ -73,8 +74,13 @@ REWRITES = 2  # extra attempts when a reply breaks a rule the code can check
 
 WRITE_SCHEMA: dict[str, Any] = {
     "type": "object",
-    "properties": {"headline": {"type": "string"}, "body": {"type": "string"}},
-    "required": ["headline", "body"],
+    "properties": {
+        "headline": {"type": "string"},
+        "body": {"type": "string"},
+        "why": {"type": "string"},
+        "evidence": {"type": "string"},
+    },
+    "required": ["headline", "body", "why", "evidence"],
 }
 HEADLINE_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -220,6 +226,54 @@ def parse_written(data: dict[str, Any]) -> Written:
     return Written(headline, body, "")
 
 
+@dataclass(frozen=True)
+class Why:
+    """The writer's "why it matters" sentence and the article passage it quoted for it. The
+    sentence is kept only when the passage is really in the article (checks.evidence_in)."""
+
+    sentence: str
+    evidence: str
+    found: bool
+
+    @property
+    def kept(self) -> bool:
+        return bool(self.sentence) and self.found
+
+    def line(self) -> str:
+        if not self.sentence:
+            return "none written (plain facts only)"
+        if self.found:
+            return f"kept; evidence: {self.evidence!r}"
+        given = f"evidence given: {self.evidence!r}" if self.evidence else "no evidence given"
+        return f"DROPPED, its evidence is not in the article: {self.sentence!r}; {given}"
+
+
+@dataclass(frozen=True)
+class Reply:
+    written: Written  # the body holds only what happened
+    why: str
+    evidence: str
+
+
+def parse_reply(data: dict[str, Any]) -> Reply:
+    """The writer's reply: headline, body (what happened), why and its evidence (both may be
+    empty)."""
+    w = parse_written(data)
+    why = " ".join(str(data.get("why") or "").split())
+    evidence = " ".join(str(data.get("evidence") or "").split())
+    return Reply(w, why, evidence)
+
+
+def with_why(reply: Reply, article: str) -> tuple[Written, Why]:
+    """The body with the why-it-matters sentence added when its evidence is in the article;
+    otherwise the plain facts."""
+    why = Why(reply.why, reply.evidence, evidence_in(reply.evidence, article))
+    w = reply.written
+    if why.kept:
+        w = Written(w.headline, f"{w.body.rstrip()} {why.sentence}", w.source_name)
+    return w, why
+
+
 def feedback_text(previous: Written, problems: Sequence[str]) -> str:
     listed = "\n".join(f"- {p}" for p in problems)
     return (
@@ -252,6 +306,7 @@ class WriteResult:
     problems_left: list[str]
     claims: list[Claim] | None = None  # factcheck of the final text; None if it did not run
     headline_shortened: bool = False
+    why: Why | None = None  # None: kept from a previous draft
 
 
 def _factcheck(llm: LLM, prompts: WritePrompts, w: Written, pick: Pick) -> list[Claim] | None:
@@ -265,16 +320,26 @@ def _factcheck(llm: LLM, prompts: WritePrompts, w: Written, pick: Pick) -> list[
 
 
 def write_story(
-    llm: LLM, prompts: WritePrompts | str, pick: Pick, lang: str, feedback: str = ""
+    llm: LLM,
+    prompts: WritePrompts | str,
+    pick: Pick,
+    lang: str,
+    feedback: str = "",
+    checker: LLM | None = None,
 ) -> WriteResult:
-    """Write one story in one language. A reply that breaks a rule the code can see, or that
-    the factcheck flags, is sent back with the problems (REWRITES times at most). A headline
-    still too long after that gets a dedicated shortening prompt."""
+    """Write one story in one language. The why-it-matters sentence is kept only when its
+    evidence is in the article. A reply that breaks a rule the code can see, or that the
+    factcheck (run by `checker`, default `llm`) flags, is sent back with the problems
+    (REWRITES times at most). A headline still too long after that gets a dedicated
+    shortening prompt."""
     if isinstance(prompts, str):
         prompts = WritePrompts(prompts)
+    checker = checker or llm
+    article = f"{pick.title}\n{pick.text}"
     problems: list[str] = []
     claims: list[Claim] | None = None
     written: Written | None = None
+    why: Why | None = None
     attempt = 0
     for attempt in range(1, REWRITES + 2):
         prompt = render(
@@ -285,11 +350,13 @@ def write_story(
             text=pick.text[:MAX_TEXT_CHARS],
             feedback=feedback,
         )
-        written = ask_json(llm, prompt, WRITE_SCHEMA, parse_written)
+        written, why = with_why(ask_json(llm, prompt, WRITE_SCHEMA, parse_reply), article)
+        if why.sentence and not why.found:
+            log.info("Story %r (%s): why dropped, %s", pick.title[:50], lang, why.line())
         problems = local_problems(written, lang, pick.facts, pick.country)
         claims = None
         if not [p for p in problems if not p.startswith(HEADLINE_PROBLEM)]:
-            claims = _factcheck(llm, prompts, written, pick)
+            claims = _factcheck(checker, prompts, written, pick)
             problems += [claim_feedback(c) for c in claims or [] if c.flagged]
         if not problems:
             break
@@ -305,10 +372,10 @@ def write_story(
             problems = [p for p in problems if not p.startswith(HEADLINE_PROBLEM)]
             claims = None  # the headline changed: check again below
     if claims is None:  # always check the final text, even when other problems are left
-        claims = _factcheck(llm, prompts, written, pick)
+        claims = _factcheck(checker, prompts, written, pick)
     left = [p for p in problems if not p.startswith("The article does not support")]
     left += [claim_feedback(c) for c in claims or [] if c.flagged]
-    return WriteResult(written, attempt, left, claims, shortened)
+    return WriteResult(written, attempt, left, claims, shortened, why)
 
 
 def shorten_headline(
@@ -564,7 +631,11 @@ def missing_domains(results: dict[str, WriteResult], article: str) -> dict[str, 
 
 
 def keep_domains(
-    llm: LLM, prompts: Prompts, pick: Pick, results: dict[str, WriteResult]
+    llm: LLM,
+    prompts: Prompts,
+    pick: Pick,
+    results: dict[str, WriteResult],
+    checker: LLM | None = None,
 ) -> dict[str, WriteResult]:
     """Rewrite an edition once when it leaves out a web address the other one names."""
     results = dict(results)
@@ -579,30 +650,43 @@ def keep_domains(
             for d in sorted(domains)
         ]
         fb = feedback_text(results[lang].written, need)
-        fixed = write_story(llm, prompts.write[lang], pick, lang, feedback=fb)
+        fixed = write_story(llm, prompts.write[lang], pick, lang, feedback=fb, checker=checker)
         if not missing_domains({**results, lang: fixed}, pick.facts)[lang]:
             results[lang] = replace(fixed, attempts=results[lang].attempts + fixed.attempts)
     return results
 
 
-def keep_pair(llm: LLM, prompts: Prompts, pick: Pick, previous: dict[str, dict[str, Any]]) -> Pair:
+def keep_pair(
+    llm: LLM,
+    prompts: Prompts,
+    pick: Pick,
+    previous: dict[str, dict[str, Any]],
+    checker: LLM | None = None,
+) -> Pair:
     """A story kept from the previous draft (--story rewrites another one): no rewriting,
     but its factcheck and comparison run again so the report is complete."""
+    checker = checker or llm
     results = {}
     for lang in LANGS:
         w = Written(previous[lang]["headline"], previous[lang]["body"], "")
-        claims = _factcheck(llm, prompts.write[lang], w, pick)
+        claims = _factcheck(checker, prompts.write[lang], w, pick)
         results[lang] = WriteResult(w, 0, [], claims)
-    return Pair(results, _compare(llm, prompts.crosslang, results, pick), [], Proofread({}, {}, {}))
+    return Pair(
+        results, _compare(checker, prompts.crosslang, results, pick), [], Proofread({}, {}, {})
+    )
 
 
-def write_pair(llm: LLM, prompts: Prompts, pick: Pick) -> Pair:
+def write_pair(llm: LLM, prompts: Prompts, pick: Pick, checker: LLM | None = None) -> Pair:
     """Both editions of one story: write each from the article, proofread the Arabic, compare
-    the two fact by fact, and rewrite the version the article contradicts."""
-    results = {lang: write_story(llm, prompts.write[lang], pick, lang) for lang in LANGS}
-    results = keep_domains(llm, prompts, pick, results)
+    the two fact by fact, and rewrite the version the article contradicts. `llm` writes and
+    proofreads; `checker` (default `llm`) runs the factcheck and the comparison."""
+    checker = checker or llm
+    results = {
+        lang: write_story(llm, prompts.write[lang], pick, lang, checker=checker) for lang in LANGS
+    }
+    results = keep_domains(llm, prompts, pick, results, checker)
     results["ar"], pr = _proofread_story(llm, prompts.proofread, results["ar"])
-    mismatches = _compare(llm, prompts.crosslang, results, pick)
+    mismatches = _compare(checker, prompts.crosslang, results, pick)
     first = list(mismatches or [])
     for _ in range(CROSSLANG_FIXES):
         if not mismatches:
@@ -613,7 +697,7 @@ def write_pair(llm: LLM, prompts: Prompts, pick: Pick) -> Pair:
                 continue
             log.info("Story %r: fixing %s (%s)", pick.title[:50], lang, [m.aspect for m in wrong])
             fb = feedback_text(results[lang].written, [mismatch_feedback(m, lang) for m in wrong])
-            fixed = write_story(llm, prompts.write[lang], pick, lang, feedback=fb)
+            fixed = write_story(llm, prompts.write[lang], pick, lang, feedback=fb, checker=checker)
             fixed = replace(fixed, attempts=results[lang].attempts + fixed.attempts)
             if lang == "ar":
                 fixed, more = _proofread_story(llm, prompts.proofread, fixed)
@@ -621,7 +705,7 @@ def write_pair(llm: LLM, prompts: Prompts, pick: Pick) -> Pair:
                     more.texts, {**pr.changed, **more.changed}, {**pr.rejected, **more.rejected}
                 )
             results[lang] = fixed
-        mismatches = _compare(llm, prompts.crosslang, results, pick)
+        mismatches = _compare(checker, prompts.crosslang, results, pick)
     return Pair(results, mismatches, first, pr)
 
 
@@ -838,6 +922,8 @@ def report_md(
                 f"> **{w.headline}**  ",
                 f"> {w.body}  ",
                 f"> Source: {w.source_name or '(missing: add the domain to outlets.yaml)'}",
+                "",
+                f"- Why it matters: {res.why.line() if res.why else 'kept from the last draft'}",
             ]
             for c in claims or []:
                 mark = (
@@ -912,8 +998,11 @@ def write_issue(
     tz = ZoneInfo(settings.timezone)
     window = week_window(week, datetime.now(tz), tz)
     slug = window.week
-    model = settings.ollama_model
-    llm = llm or Ollama(settings)
+    model = settings.writer
+    checker = llm or Ollama(settings)  # factcheck and comparison: OLLAMA_MODEL
+    llm = llm or Ollama(settings, model=settings.writer)  # writing: WRITE_MODEL
+    if settings.writer != settings.ollama_model:
+        model = f"{settings.writer} (checks: {settings.ollama_model})"
 
     with connect(sector.db_path) as conn:
         picks = load_picks(conn, slug)
@@ -958,9 +1047,9 @@ def write_issue(
         for pos, pick in enumerate(picks, 1):
             if previous is not None and pos != only:
                 kept = {lang: previous[lang]["stories"][pos - 1] for lang in LANGS}
-                pair = pairs[pos] = keep_pair(llm, prompts, pick, kept)
+                pair = pairs[pos] = keep_pair(llm, prompts, pick, kept, checker)
             else:
-                pair = pairs[pos] = write_pair(llm, prompts, pick)
+                pair = pairs[pos] = write_pair(llm, prompts, pick, checker)
             for lang in LANGS:
                 attempts[(pos, lang)] = pair.results[lang]
             outlet = outlet_for_url(pick.url, outlets)

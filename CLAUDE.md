@@ -21,7 +21,7 @@ A free weekly newsletter that explains the week's 3 most important car stories f
 
 ## Stack
 - agent/: Python 3.12, uv, feedparser, trafilatura, httpx, Pillow, arabic-reshaper, python-bidi, Jinja2, FastAPI + HTMX (review app), SQLite at data/pipeline.db
-- Local AI: Ollama, model from OLLAMA_MODEL (default qwen3:14b); headline triage uses TRIAGE_MODEL (qwen3:8b, faster; empty means OLLAMA_MODEL). Every call sends "think": false
+- Local AI: Ollama, model from OLLAMA_MODEL (default qwen3:14b); headline triage uses TRIAGE_MODEL (qwen3:8b, faster; empty means OLLAMA_MODEL); writing (editions, Arabic proofreading, intro and meme) uses WRITE_MODEL (empty means OLLAMA_MODEL), while the factcheck and the Arabic-English comparison always use OLLAMA_MODEL. Every call sends "think": false
 - Output: the copy kit (pasted into Brevo by the founder; sending is out of scope)
 - site/ (PARKED: kept in the repo, tested in CI, not deployed): Astro + TypeScript on Cloudflare Workers, D1 subscribers and per-sector subscriptions, self-hosted IBM Plex Sans Arabic, Turnstile, Web Analytics
 - CI: GitHub Actions (ruff + pytest for agent; npm test, astro check + build for the parked site). No deploy job
@@ -87,6 +87,7 @@ One engine runs any sector (cars now; later finance, AI and technology, and othe
 ## Conventions
 - Issue slug = the Sunday send date, YYYY-MM-DD. Issue numbers count up from 1.
 - Each story: headline max 8 words, body max 60 words, one source link.
+- Why it matters: the writer returns body (what happened), why (one sentence) and evidence (the article sentence that supports why, copied word for word). Code (checks.evidence_in) keeps why only when the evidence is a real passage of the article, at least 4 words, after folding spaces, Arabic letter variants (أ إ آ, ى, ة), diacritics and quote marks; otherwise the story keeps only the plain facts. report.md shows each edition's why line: kept with its evidence, or DROPPED.
 - Writer: a reply that breaks a code-checkable rule or has a factcheck-flagged claim is rewritten (2 rewrites max); a headline still over 8 words gets prompts/headline_short.txt, then is a warning. Factcheck labels each claim new_fact or editor_explanation; only an unsupported new_fact fails. Then the Arabic gets a proofreading pass (grammar only; a change to numbers, Latin names or length is rejected), and crosslang.txt compares the two editions fact by fact (numbers, and/or, who, where, when): the version the article contradicts is rewritten once, and any mismatch left is a failure.
 - Language checks (code, and fed to the writer's rewrite): no English sentence and no lowercase English word (showroom) in the Arabic, Latin letters only for names (capitalised), acronyms and web addresses; no Arabic letters, and no Arabic letters written as digits (Lam3a), in the English.
 - Web addresses (Recalls.sa) are allowed in Arabic text and are not counted as English; when one edition names a website from the article and the other leaves it out, the other is rewritten once.

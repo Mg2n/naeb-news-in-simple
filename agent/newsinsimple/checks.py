@@ -212,6 +212,32 @@ def english_words(text: str) -> list[str]:
     return found
 
 
+MIN_EVIDENCE_WORDS = 4  # a shorter "quote" matches almost any article
+_TASHKEEL = re.compile("[\u064b-\u065f\u0670\u0640]")  # harakat, dagger alef, tatweel
+_LETTER_VARIANTS = str.maketrans("أإآٱىةؤئ", "اااايهوي")
+_QUOTE_MARKS = re.compile("[\"'«»“”„‘’`]")
+_QUOTE_EDGES = " .,،؛;:!?؟…-–—()[]"
+
+
+def normalise_quote(text: str) -> str:
+    """Text for an exact-quote comparison: Arabic letter variants folded (أ إ آ → ا, ى → ي,
+    ة → ه), diacritics, tatweel and quote marks removed, spaces collapsed, lower case, and
+    punctuation at the ends stripped."""
+    t = _TASHKEEL.sub("", text).translate(_LETTER_VARIANTS)
+    t = _QUOTE_MARKS.sub("", t)
+    t = re.sub(r"\s+([.,،؛;:!?؟])", r"\1", t)  # "word ،" = "word،"
+    return " ".join(t.split()).lower().strip(_QUOTE_EDGES)
+
+
+def evidence_in(evidence: str, article: str) -> bool:
+    """True when the writer's evidence is a real passage of the article (at least
+    MIN_EVIDENCE_WORDS words), after normalise_quote on both."""
+    quote = normalise_quote(evidence)
+    if len(quote.split()) < MIN_EVIDENCE_WORDS:
+        return False
+    return quote in normalise_quote(article)
+
+
 _CHAT_DIGITS = re.compile(r"\b[A-Za-z]*[a-z][2357][a-z][A-Za-z]*\b")
 
 
