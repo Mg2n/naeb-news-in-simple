@@ -23,3 +23,11 @@
 3. The car will cost about SAR 150,000. (a number that is not in the article, rounded)
 4. It was announced by the company that the launch of the vehicle had been carried out. (passive and wordy)
 5. This is the best car in the world and everyone should buy it now. (opinion and promotion)
+
+## From the pilot issues: bad → good
+- "This week, electric cars, new rules, and big investments are shaping the future of driving in the Gulf." → "This week: Saudi Arabia publishes self-driving taxi rules, PIF extends Lucid's credit, and a range-extender SUV arrives from 97,900 riyals." (a cliché → the actual news)
+- "It can drive up to 1,100 km on one charge." (a range-extender) → "With its petrol generator, it can go up to 1,100 km before refuelling." (do not change what kind of car it is)
+- "This car is good for families who want space and long trips. It has a big boot and comfortable seats." → "Prices start at 97,900 riyals." (advert copy → the fact a buyer needs)
+- "New law raises penalties for phone use" (a Qatari law) → "Qatar can seize cars for 90 days" (always name the country when it is not Saudi Arabia)
+- "Lith Al Lam3a and Bad3ala" → "Al Laith Al Lamea and Baddelha" (no digits for Arabic letters)
+- "Saudi fund gives Lucid extra $1.75 billion" (a credit line) → "Saudi fund extends Lucid's credit by $1.75 billion"

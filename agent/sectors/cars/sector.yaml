@@ -62,7 +62,7 @@ topic_types: [recall, prices_fuel, launch_new_model, ev_charging, regulation_tra
 
 score_weights:
   gulf_relevance: 2
-  impact: 1
+  impact: 2       # pilot issues: with 1, a press release tied with a deadline every reader must meet
   novelty: 1
   simplicity: 1
 max_non_gulf_picks: 2

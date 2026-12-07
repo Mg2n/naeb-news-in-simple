@@ -504,3 +504,18 @@ def test_number_format_check_fails_unformatted_headline() -> None:
     check_number_format([s], rep)
     assert [(f.check, f.story, f.lang) for f in rep.failures] == [("number-format", 1, "ar")]
     assert "3700" in rep.failures[0].message
+
+
+def test_lowercase_english_words_in_the_arabic_fail() -> None:
+    from newsinsimple.checks import english_words
+
+    assert english_words("وفتحت تسلا showroom في الرياض") == ["showroom"]
+    assert english_words("تسلا (Tesla) طراز Model Y عبر موقع recalls.sa بمدى 500 km") == []
+    assert english_words("سيارة (EV) و(iX) و(GR86)") == []
+
+
+def test_arabic_letters_written_as_digits_fail_in_english() -> None:
+    from newsinsimple.checks import chat_digits
+
+    assert chat_digits("Lith Al Lam3a and Bad3ala partner") == ["Lam3a", "Bad3ala"]
+    assert chat_digits("BMW X5, Toyota GR86, Audi Q8 and the 3 series") == []

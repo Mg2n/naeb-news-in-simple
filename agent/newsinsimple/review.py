@@ -7,8 +7,11 @@ Status (content.json "status"): draft -> kit_exported -> sent.
 - Editing anything after an export sets it back to draft: the kit on disk is then out of date.
 - A sent issue can no longer be changed.
 
-Checks after an edit: the code checks run again for the whole issue. The model checks
-(factcheck, Arabic-English comparison) run again only for the stories whose text changed; the
+Checks after an edit: the code checks run again for the whole issue at once, before the save
+returns. The model checks (factcheck, Arabic-English comparison) run again only for the stories
+whose text changed, in the background: those stories go into content.json "model_checks"
+{state running/done/failed, pending [story numbers], message, at}, and run_model_checks clears
+them (the review app runs it on a thread). The export is blocked while any are pending. The
 other stories keep their earlier model results. The link check is not repeated (the links do
 not change in the review app). The editor can mark a failure "reviewed, OK" with a note; it is
 matched by its check, story, language and message, so a changed failure is open again.
@@ -24,6 +27,7 @@ import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -220,40 +224,62 @@ def _model_findings(sector: Sector, stories: list[StoryDraft], llm: LLM) -> list
     cl_tpl = load_prompt("crosslang.txt", sector)
     claims: dict[tuple[int, str], Any] = {}
     mismatches: dict[int, Any] = {}
+    errors: list[str] = []
     for s in stories:
         for lang in LANGS:
             try:
                 claims[(s.position, lang)] = factcheck(
                     llm, fc_tpl, s.written(lang), s.title, s.article_text
                 )
-            except (InvalidReply, httpx.HTTPError):
+            except (InvalidReply, httpx.HTTPError) as e:
                 claims[(s.position, lang)] = None
+                errors.append(f"{e.__class__.__name__}: {e}")
         try:
             mismatches[s.position] = crosslang(llm, cl_tpl, s.ar, s.en, s.title, s.article_text)
-        except (InvalidReply, httpx.HTTPError):
+        except (InvalidReply, httpx.HTTPError) as e:
             mismatches[s.position] = None
+            errors.append(f"{e.__class__.__name__}: {e}")
+    if stories and len(errors) == 3 * len(stories):  # not one answer: the model is not there
+        raise ReviewError(f"The model did not answer (is Ollama running?): {errors[-1][:200]}")
     check_factcheck(stories, claims, rep)
     check_crosslang(stories, mismatches, rep)
     return rep.findings
 
 
-def _kept(content: dict[str, Any], changed: set[int]) -> list[Finding]:
-    """Earlier findings that are not re-run: the link check, the model's same-event answers,
-    and the model checks of stories whose text did not change."""
+def saved_findings(content: dict[str, Any]) -> list[Finding]:
+    """The findings saved in content.json "checks"."""
     old = content.get("checks", {})
     rows = [("fail", r) for r in old.get("failures") or []]
     rows += [("warn", r) for r in old.get("warnings") or []]
-    out = []
-    for level, r in rows:
-        check, story, msg = r.get("check"), r.get("story"), str(r.get("message", ""))
-        keep = (
-            check == "link"
-            or (check == "same-event" and ("model check" in msg))
-            or (check in MODEL_CHECKS and story not in changed)
-        )
-        if keep:
-            out.append(Finding(level, check, msg, story, r.get("lang")))  # type: ignore[arg-type]
-    return out
+    return [
+        Finding(level, r.get("check"), str(r.get("message", "")), r.get("story"), r.get("lang"))  # type: ignore[arg-type]
+        for level, r in rows
+    ]
+
+
+def _kept(content: dict[str, Any], changed: set[int]) -> list[Finding]:
+    """Earlier findings that are not re-run: the link check, the model's same-event answers,
+    and the model checks of stories whose text did not change."""
+    return [
+        f
+        for f in saved_findings(content)
+        if f.check == "link"
+        or (f.check == "same-event" and "model check" in f.message)
+        or (f.check in MODEL_CHECKS and f.story not in changed)
+    ]
+
+
+def save_checks(
+    out_dir: Path, content: dict[str, Any], findings: list[Finding], ran: list[str]
+) -> CheckReport:
+    """Save findings as content.json "checks" and in report.md."""
+    rep = CheckReport(findings=list(findings), ran=list(ran))
+    rep.findings.sort(key=lambda f: (f.story or 0, f.check, f.lang or ""))
+    content["checks"] = rep.to_dict()
+    content["checked_at"] = now_utc()
+    save_content(out_dir, content)
+    _report_checks(out_dir, rep)
+    return rep
 
 
 def recheck(
@@ -279,13 +305,92 @@ def recheck(
     ]
     redo = [s for s in stories if s.position in changed]
     model = _model_findings(sector, redo, llm) if redo and llm is not None else []
-    rep = CheckReport(findings=fresh + _kept(content, changed) + model, ran=code.ran)
-    rep.findings.sort(key=lambda f: (f.story or 0, f.check, f.lang or ""))
-    content["checks"] = rep.to_dict()
-    content["checked_at"] = now_utc()
+    return save_checks(out_dir, content, fresh + _kept(content, changed) + model, code.ran)
+
+
+# ---------- the model checks, in the background ----------
+
+
+def model_state(content: dict[str, Any]) -> dict[str, Any]:
+    """content.json "model_checks"; a draft from make draft has its model checks done."""
+    return content.get("model_checks") or {"state": "done", "pending": []}
+
+
+def model_pending(content: dict[str, Any]) -> list[int]:
+    return sorted(int(n) for n in model_state(content).get("pending") or [])
+
+
+def queue_model_checks(content: dict[str, Any], stories: set[int]) -> None:
+    """Mark stories whose text changed: their model checks are still to run (not saved here)."""
+    pending = set(model_pending(content)) | stories
+    content["model_checks"] = {"state": "running", "pending": sorted(pending), "message": "",
+                               "at": now_utc()}  # fmt: skip
+
+
+def _story_texts(content: dict[str, Any], n: int) -> list[str]:
+    return [content[lang]["stories"][n - 1][f] for lang in LANGS for f in ("headline", "body")]
+
+
+def run_model_checks(
+    sector: Sector,
+    out_dir: Path,
+    llm: LLM,
+    lock: AbstractContextManager[Any] | None = None,
+) -> str:
+    """Run the pending model checks until none are left, and merge their findings. The model
+    runs outside `lock` (the editor can keep working); a story edited meanwhile stays pending
+    and is checked again. Returns a summary; raises ReviewError (state failed) on failure."""
+    lock = lock or nullcontext()
+    checked: list[int] = []
+    while True:
+        with lock:
+            content = load_content(out_dir)
+            pending = model_pending(content)
+            if not pending:
+                done = {"state": "done", "pending": [], "message": "", "at": now_utc()}
+                content["model_checks"] = done
+                save_content(out_dir, content)
+                n = len(open_failures(content))
+                return (f"Model checks done for story {', '.join(map(str, sorted(set(checked))))}"
+                        f": {n} open failure{'s' if n != 1 else ''}.")  # fmt: skip
+            snap = {n: _story_texts(content, n) for n in pending}
+            stories = [s for s in drafts(sector, content) if s.position in snap]
+        try:
+            found = _model_findings(sector, stories, llm)
+        except Exception as e:
+            with lock:
+                content = load_content(out_dir)
+                state = model_state(content)
+                content["model_checks"] = {**state, "state": "failed", "at": now_utc(),
+                                           "message": str(e)[:300]}  # fmt: skip
+                save_content(out_dir, content)
+                log(out_dir, f"model checks failed for story {pending}: {e}")
+            raise ReviewError(f"The model checks failed: {e}") from e
+        with lock:
+            content = load_content(out_dir)
+            same = {n for n in snap if n <= len(content["en"]["stories"])
+                    and _story_texts(content, n) == snap[n]}  # fmt: skip
+            keep = [f for f in saved_findings(content)
+                    if not (f.check in MODEL_CHECKS and f.story in same)]  # fmt: skip
+            new = [f for f in found if f.story in same]
+            left = [n for n in model_pending(content) if n not in same]
+            content["model_checks"] = {"state": "running" if left else "done", "pending": left,
+                                       "message": "", "at": now_utc()}  # fmt: skip
+            ran = content.get("checks", {}).get("checks_run") or []
+            rep = save_checks(out_dir, content, keep + new, ran)
+            fails = sum(f.level == "fail" for f in new)
+            log(out_dir, f"model checks for story {', '.join(map(str, sorted(same)))}: "
+                         f"{fails} failures; checks now {len(rep.failures)} failures")  # fmt: skip
+            checked += sorted(same)
+
+
+def retry_model_checks(out_dir: Path, content: dict[str, Any]) -> None:
+    """After a failure: set the pending stories running again (the app starts the worker)."""
+    _not_sent(content)
+    if not model_pending(content):
+        raise ReviewError("No model checks are waiting.")
+    content["model_checks"] = {**model_state(content), "state": "running", "message": ""}
     save_content(out_dir, content)
-    _report_checks(out_dir, rep)
-    return rep
 
 
 def _report_checks(out_dir: Path, rep: CheckReport) -> None:
@@ -328,10 +433,12 @@ def save_texts(
     out_dir: Path,
     content: dict[str, Any],
     form: dict[str, str],
-    llm: LLM | None,
+    llm: LLM | None = None,
 ) -> set[int]:
     """Apply edited texts (fields intro_<lang>, s<n>_<lang>_headline, s<n>_<lang>_body), run
-    the checks again and rebuild the cards. Returns the stories whose text changed."""
+    the code checks again and rebuild the cards. The model checks of the changed stories are
+    queued for run_model_checks (or run here, before returning, when `llm` is given). Returns
+    the stories whose text changed."""
     _not_sent(content)
     changed: set[int] = set()
     lines = []
@@ -362,8 +469,12 @@ def save_texts(
     _save_db(sector, content)
     for line in lines:
         log(out_dir, line)
+    if changed and llm is None:
+        queue_model_checks(content, changed)
     rep = recheck(sector, out_dir, content, changed, llm)
-    log(out_dir, f"checks run again: {len(rep.failures)} failures, {len(rep.warnings)} warnings")
+    waiting = f"; model checks queued for story {', '.join(map(str, sorted(changed)))}"
+    log(out_dir, f"checks run again: {len(rep.failures)} failures, {len(rep.warnings)} warnings"
+                 + (waiting if changed and llm is None else ""))  # fmt: skip
     rebuild_images(sector, out_dir, content)
     return changed
 
@@ -552,6 +663,13 @@ def regenerate_story(
 def export_kit(sector: Sector, out_dir: Path, content: dict[str, Any]) -> Path:
     """kit.build_kit (make kit), only when every failure is fixed or reviewed, OK."""
     _not_sent(content)
+    waiting = model_pending(content)
+    if waiting:
+        stories = ", ".join(map(str, waiting))
+        if model_state(content).get("state") == "failed":
+            raise ReviewError(f"The model checks failed for story {stories}: run them again.")
+        raise ReviewError(f"The model checks are still running for story {stories}: wait for "
+                          "them to finish.")  # fmt: skip
     blocking = open_failures(content)
     if len(blocking) == 1:
         raise ReviewError("1 failure is still open: fix it or mark it reviewed, OK first.")

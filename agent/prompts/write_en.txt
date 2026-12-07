@@ -12,13 +12,16 @@ Return JSON only:
 Do not name the source: we add it.
 
 Strict rules:
-- Every number in the body must appear in the article exactly. Do not calculate, round or convert currencies.
+- Every number in the body must appear in the article exactly. Do not calculate, round or convert currencies. Take the number from the article text, not from a rounded headline: if the text says 97,900, do not write 97,000.
 - Name the country of any currency that is not Saudi: Qatari riyals, UAE dirhams, Kuwaiti dinars. A bare "riyals" means Saudi riyals only.
 - Keep "and" and "or" exactly as the article has them: a fine OR jail (or both) is not a fine AND jail.
 - Add no fact that is not in the article: no names, websites, services or promises of your own.
+- When you simplify, do not change what a fact is: a loan or credit line is not a gift, an "up to" is not an exact amount, and add no condition or description the article does not give.
+- If the story happens in a country other than Saudi Arabia, name the country in the headline, so readers do not think it is about their own country.
+- If the article says when something starts or the deadline, give it.
 - If the article gives a website the reader needs (to check, register or apply), write its address exactly as the article does.
-- The "why it matters" sentence is a general explanation only. Do not say the news applies to people or countries the article does not mention. If the story is about one country, say why it matters to people who live in or visit that country; do not say it applies elsewhere.
-- English only. If the article is in Arabic, write the facts in English; keep names as they are usually spelled in English.
+- The "why it matters" sentence tells the reader what changes for them or what to do (pay less, check the VIN, note the date). Not the article's background, and never praise for a product or company: no "great for families", no "comfortable seats". It is a general explanation only, with no new facts (no "higher fines" unless the article says so). Do not say the news applies to people or countries the article does not mention. If the story is about one country, say why it matters to people who live in or visit that country; do not say it applies elsewhere.
+- English only. If the article is in Arabic, write the facts in English; keep names as they are usually spelled in English. Never write Arabic letters as digits (3 for ع, 7 for ح, 2 for ء): Al Laith Al Lamea, not Al Lam3a.
 
 {{sector_notes}}
 

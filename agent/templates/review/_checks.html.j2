@@ -1,0 +1,34 @@
+{# The checks panel (also sent alone when the model checks finish). #}
+<section id="checks" class="panel"{% if oob is defined and oob %} hx-swap-oob="true"{% endif %}>
+  <h2>Checks
+    {% if failures %}<span class="bad">{{ failures|length }} failure{{ "s" if failures|length != 1 }}, {{ open_count }} open</span>
+    {% else %}<span class="good">no failures</span>{% endif %}
+    <span class="muted">· {{ warnings|length }} warning{{ "s" if warnings|length != 1 }}</span></h2>
+  {% for f in failures %}
+  <div class="finding {{ 'reviewed' if f.reviewed else 'fail' }}">
+    <div class="tags"><span class="tag">{{ f.check }}</span>
+      {% if f.story %}<a class="tag" href="#story-{{ f.story }}">story {{ f.story }}</a>{% endif %}
+      {% if f.lang %}<span class="tag">{{ f.lang|upper }}</span>{% endif %}</div>
+    <div class="msg">{{ f.message }}</div>
+    {% if f.reviewed %}
+      <div class="ok-note">✓ Reviewed, OK: {{ f.reviewed.note }} <span class="muted">({{ f.reviewed.at }})</span></div>
+    {% elif not locked %}
+      <form method="post" action="/issues/{{ slug }}/reviewed" class="inline">
+        <input type="hidden" name="key" value="{{ f.key }}">
+        <input type="text" name="note" placeholder="Why it is OK (required)" required {{ off }}>
+        <button {{ off }}>Reviewed, OK</button>
+      </form>
+    {% endif %}
+  </div>
+  {% endfor %}
+  {% if warnings %}
+  <details class="warnings"><summary>{{ warnings|length }} warning{{ "s" if warnings|length != 1 }} (do not block the export)</summary>
+    {% for w in warnings %}
+    <div class="finding warn"><div class="tags"><span class="tag">{{ w.check }}</span>
+      {% if w.story %}<span class="tag">story {{ w.story }}</span>{% endif %}
+      {% if w.lang %}<span class="tag">{{ w.lang|upper }}</span>{% endif %}</div>
+      <div class="msg">{{ w.message }}</div></div>
+    {% endfor %}
+  </details>
+  {% endif %}
+</section>

@@ -273,7 +273,7 @@ def test_arabic_story_about_jordan_scores_low_even_if_model_says_5(cars: Sector)
     llm = FakeLLM(reply(country="JO", gulf_relevance=5, impact=4, novelty=5, simplicity=5))
     a = article(92, "تخفيض أسعار البنزين 50 فلساً وتثبيت السولار والكاز والغاز")
     s = score_article(llm, load_prompt("rank.txt", cars), a, cars)
-    assert (s.gulf_relevance, s.total, s.is_gulf) == (2, 18, False)
+    assert (s.gulf_relevance, s.total, s.is_gulf) == (2, 22, False)  # 2x2 + 4x2 + 5 + 5
 
 
 def test_egyptian_factory_story_capped(cars: Sector) -> None:
@@ -503,3 +503,15 @@ def test_failed_triage_batch_is_not_cached(cars: Sector) -> None:
     tpl = load_prompt("triage.txt", cars)
     cached_triage_run(conn, FakeLLM("x", "x", "x"), "m", tpl, [article(1)], cars, {})
     assert conn.execute("SELECT count(*) FROM triage_cache").fetchone()[0] == 0
+
+
+def test_on_a_tie_the_story_with_more_impact_wins() -> None:
+    from newsinsimple.rank import Ranked, sort_key
+
+    def r(i: int, impact: int, novelty: int, coverage: int) -> Ranked:
+        s = Scores(5, impact, novelty, 4, False, False, "r", "SA")
+        return Ranked(replace(article(i, f"t{i}"), coverage=coverage), s)
+
+    press, deadline = r(1, impact=3, novelty=5, coverage=3), r(2, impact=5, novelty=3, coverage=1)
+    assert press.scores.total == deadline.scores.total
+    assert sorted([press, deadline], key=sort_key, reverse=True)[0] is deadline

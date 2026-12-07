@@ -37,6 +37,7 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 from urllib.parse import unquote
@@ -330,8 +331,14 @@ def lead_from_text(text: str, limit: int = LEAD_CHARS) -> str:
     return lead
 
 
-def _download(url: str) -> FullText:
-    with make_client() as client:
+def data_dir_of(conn: sqlite3.Connection) -> Path | None:
+    """The folder of the connection's database file (the sector's data dir); None in memory."""
+    row = conn.execute("PRAGMA database_list").fetchone()
+    return Path(row[2]).parent if row and row[2] else None
+
+
+def _download(url: str, data_dir: Path | None = None) -> FullText:
+    with make_client(data_dir) as client:
         return download(url, client)
 
 
@@ -357,7 +364,8 @@ def fetch_leads(conn: sqlite3.Connection, articles: Sequence[Article]) -> list[A
         else:
             missing.append(a)
     with ThreadPoolExecutor(max_workers=8) as pool:
-        downloaded = list(pool.map(lambda a: _download(a.url), missing))
+        folder = data_dir_of(conn)
+        downloaded = list(pool.map(lambda a: _download(a.url, folder), missing))
     for a, ft in zip(missing, downloaded, strict=True):
         if ft.text:
             leads[a.id] = lead_from_text(ft.text)
@@ -391,7 +399,7 @@ def full_text(conn: sqlite3.Connection, a: Article) -> str | None:
     row = conn.execute("SELECT text, text_source FROM articles WHERE id = ?", (a.id,)).fetchone()
     if row and row["text_source"] == "full" and row["text"]:
         return str(row["text"])
-    ft = _download(a.url)
+    ft = _download(a.url, data_dir_of(conn))
     if not ft.text:
         return None
     conn.execute(
@@ -527,8 +535,11 @@ def shortlist(
 # ---------- picking ----------
 
 
-def sort_key(r: Ranked) -> tuple[int, int, int, int]:
-    return (r.scores.total, r.scores.gulf_relevance, r.article.coverage, r.article.weight)
+def sort_key(r: Ranked) -> tuple[int, int, int, int, int]:
+    """Best first: total, then relevance, then impact (more readers affected), then how many
+    outlets covered it and the source's weight."""
+    s = r.scores
+    return (s.total, s.gulf_relevance, s.impact, r.article.coverage, r.article.weight)
 
 
 def pick_top(

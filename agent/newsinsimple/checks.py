@@ -197,6 +197,30 @@ def domains_in(text: str) -> set[str]:
     return out
 
 
+def english_words(text: str) -> list[str]:
+    """Lowercase Latin words in an Arabic text (showroom, update): common English words, not
+    names. Names start with a capital (Samsung, Galaxy S25) or are acronyms (EV); web addresses
+    (recalls.sa) are skipped. Words of 1 or 2 letters (km, kg) are units, not English."""
+    found = []
+    for tok in text.split():
+        word = _EDGE_PUNCT.sub("", tok)
+        if not word or is_domain(word) or _ARABIC_LETTER.search(word):
+            continue
+        letters = "".join(ch for ch in word if ch.isalpha())
+        if len(letters) >= 3 and letters.isascii() and letters.islower():
+            found.append(word)
+    return found
+
+
+_CHAT_DIGITS = re.compile(r"\b[A-Za-z]*[a-z][2357][a-z][A-Za-z]*\b")
+
+
+def chat_digits(text: str) -> list[str]:
+    """Words that write Arabic letters as digits (Lam3a, Bad3ala, 7ayat): not a name's English
+    spelling. Model names (X5, GR86, Q8) have no lowercase letter on both sides of the digit."""
+    return list(dict.fromkeys(_CHAT_DIGITS.findall(text)))
+
+
 def count_words(text: str) -> int:
     """Words separated by spaces; a token of punctuation only (like ، or -) is not a word.
     Arabic prefixes and suffixes are part of their word (والكتاب is one word)."""
@@ -966,8 +990,13 @@ def check_language(
     English. `extras` adds the issue's other texts by language: {"ar": {"intro": ...}}."""
     rep.ran.append("language")
     for pos, name, text in edition_fields(stories, "ar", extras):
-        for sentence in english_sentences(text):
+        sentences = english_sentences(text)
+        for sentence in sentences:
             rep.add("fail", "language", f"English in the Arabic {name}: {sentence!r}", pos, "ar")
+        words = [w for w in english_words(text) if not any(w in s for s in sentences)]
+        if words:
+            rep.add("fail", "language", f"English word in the Arabic {name} (write it in Arabic): "
+                    f"{', '.join(dict.fromkeys(words))}", pos, "ar")  # fmt: skip
     for s in stories:
         share = latin_share(s.ar.body)
         if share > LATIN_SHARE_WARN:
@@ -981,6 +1010,10 @@ def check_language(
     for pos, name, text in edition_fields(stories, "en", extras):
         if _ARABIC_LETTER.search(text):
             rep.add("fail", "language", f"Arabic text in the English {name}: {text!r}", pos, "en")
+        digits = chat_digits(text)
+        if digits:
+            rep.add("fail", "language", f"Arabic letters written as digits in the English {name} "
+                    f"(spell the name in English): {', '.join(digits)}", pos, "en")  # fmt: skip
 
 
 def check_same_event(
@@ -1171,8 +1204,20 @@ def local_problems(w: Written, lang: str, facts: str, country: str | None = None
         if found:
             problems.append(currency_problem(found, lang))
     if lang == "ar":
-        for s in english_sentences(f"{w.headline} {w.body}"):
+        sentences = english_sentences(f"{w.headline} {w.body}")
+        for s in sentences:
             problems.append(f"Remove this English text and say it in Arabic: {s}")
-    elif _ARABIC_LETTER.search(w.headline + w.body):
-        problems.append("Write in English only, with no Arabic letters.")
+        words = [x for x in english_words(f"{w.headline} {w.body}")
+                 if not any(x in s for s in sentences)]  # fmt: skip
+        if words:
+            problems.append(
+                f"Write these English words in Arabic: {', '.join(dict.fromkeys(words))}"
+            )
+    else:
+        if _ARABIC_LETTER.search(w.headline + w.body):
+            problems.append("Write in English only, with no Arabic letters.")
+        digits = chat_digits(f"{w.headline} {w.body}")
+        if digits:
+            problems.append(f"Spell these names in English letters, with no digits for Arabic "
+                            f"letters: {', '.join(digits)}")  # fmt: skip
     return problems

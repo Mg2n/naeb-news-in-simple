@@ -4,3 +4,6 @@ Notes for car stories:
 - gulf_relevance 3 examples: oil and fuel news, big brands sold in the Gulf, recalls of models sold there.
 - Out of scope, gulf_relevance 2 at most: monthly fuel price decisions in Jordan or Egypt, cars made or sold in Egypt, car prices in Egyptian pounds (جنيه), Jordanian or Egyptian licensing and traffic news.
 - is_minor examples: a new colour, trim level, special edition or small facelift.
+- Recalls: impact grows with the number of cars and the danger. Thousands of cars, airbags or brakes, or a "stop driving" warning: impact 5. A few hundred cars of a rare model with a minor fault: impact 3.
+- A dealer announcing a model's local launch and prices is a launch (novelty 5 if new), but its impact is 3 unless it changes prices for many buyers. Market-wide news (sales, prices across brands) affects more readers.
+- A brand's "first showroom" or "market entry" in a country it already sells in is old news: novelty 1.

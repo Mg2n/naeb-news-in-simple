@@ -3,6 +3,7 @@ Ollama is mocked: no model needed."""
 
 import json
 from collections import deque
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from newsinsimple.write import (
     IssueLocked,
     Pick,
     WritePrompts,
+    home_first,
     load_picks,
     parse_intro_meme,
     parse_written,
@@ -494,3 +496,78 @@ def test_story_option_rewrites_one_story_and_keeps_the_rest(
     ]
     assert after["en"]["intro"] == "Kept intro"
     assert write_issue(cars, week, Timer(), llm=RoutingLLM(), only=4, **ok) == 1
+
+
+# ---------- order: the home country's story first ----------
+
+
+def _pick(i: int, country: str, total: int) -> Pick:
+    return replace(
+        PICK, article_id=i, title=f"Story {i}", scores={"total": total, "country": country}
+    )
+
+
+def test_home_story_leads_even_when_a_gulf_story_scores_higher() -> None:
+    picks = [_pick(1, "AE", 22), _pick(2, "QA", 20), _pick(3, "SA", 18)]
+    order, note = home_first(picks, "SA")
+    assert [p.article_id for p in order] == [3, 1, 2]  # the others keep their score order
+    assert note.startswith("SA story moved to 1 (was 3): Story 3 (score 18)")
+    assert "Story 1 (AE, 22), Story 2 (QA, 20)" in note
+
+
+def test_only_the_best_home_story_moves_and_nothing_moves_without_one() -> None:
+    picks = [_pick(1, "AE", 22), _pick(2, "SA", 20), _pick(3, "SA", 18)]
+    assert [p.article_id for p in home_first(picks, "sa")[0]] == [2, 1, 3]
+    lead = [_pick(1, "SA", 22), _pick(2, "AE", 20), _pick(3, "QA", 18)]
+    assert home_first(lead, "SA") == (lead, "")
+    none = [_pick(1, "AE", 22), _pick(2, "QA", 20), _pick(3, "", 18)]
+    assert home_first(none, "SA") == (none, "")
+
+
+def _seed_countries(conn: Any, week: str, countries: list[str]) -> None:
+    seed(conn, week)
+    for i, c in enumerate(countries, 1):
+        total = conn.execute("SELECT score_total FROM articles WHERE id = ?", (i,)).fetchone()[0]
+        conn.execute("UPDATE articles SET scores_json = ? WHERE id = ?",
+                     (json.dumps({"total": total, "country": c}), i))  # fmt: skip
+    conn.commit()
+
+
+def test_write_puts_the_home_story_first_and_logs_it(
+    cars: Sector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TIMEZONE", "Asia/Riyadh")
+    week = "2026-11-29"
+    with connect(cars.db_path) as conn:
+        _seed_countries(conn, week, ["AE", "QA", "SA"])
+    ok = {"status_of": lambda url: LinkStatus(200, url)}
+    assert write_issue(cars, week, Timer(), llm=RoutingLLM(), **ok) == 0
+    content = json.loads((cars.output_dir / week / "content.json").read_text("utf-8"))
+    assert [s["article_id"] for s in content["en"]["stories"]] == [3, 1, 2]
+    assert [s["position"] for s in content["en"]["stories"]] == [1, 2, 3]
+    report = (cars.output_dir / week / "report.md").read_text("utf-8")
+    assert "Order: SA story moved to 1 (was 3)" in report
+    # Regenerating one story keeps the draft's order.
+    assert write_issue(cars, week, Timer(), llm=RoutingLLM(), only=2, **ok) == 0
+    content = json.loads((cars.output_dir / week / "content.json").read_text("utf-8"))
+    assert [s["article_id"] for s in content["en"]["stories"]] == [3, 1, 2]
+
+
+def test_regenerating_an_older_draft_keeps_its_order(
+    cars: Sector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TIMEZONE", "Asia/Riyadh")
+    week = "2026-11-29"
+    with connect(cars.db_path) as conn:
+        _seed_countries(conn, week, ["AE", "QA", "SA"])
+    ok = {"status_of": lambda url: LinkStatus(200, url)}
+    assert write_issue(cars, week, Timer(), llm=RoutingLLM(), **ok) == 0
+    path = cars.output_dir / week / "content.json"
+    content = json.loads(path.read_text("utf-8"))
+    for lang in ("ar", "en"):  # as a draft written before the order rule: score order
+        st = content[lang]["stories"]
+        st[:] = [st[1], st[2], st[0]]
+    path.write_text(json.dumps(content, ensure_ascii=False), "utf-8")
+    assert write_issue(cars, week, Timer(), llm=RoutingLLM(), only=3, **ok) == 0
+    content = json.loads(path.read_text("utf-8"))
+    assert [s["article_id"] for s in content["en"]["stories"]] == [1, 2, 3]

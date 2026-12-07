@@ -9,7 +9,9 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DATA_DIR = REPO_ROOT / "data"  # each sector uses DATA_DIR / <sector id>
+# Each sector uses DATA_DIR / <sector id>. The DATA_DIR environment variable points it elsewhere
+# (e.g. data/pilot/data for pilot runs that must not touch the real issues).
+DATA_DIR = Path(os.environ.get("DATA_DIR") or REPO_ROOT / "data").resolve()
 PROMPTS_DIR = REPO_ROOT / "agent" / "prompts"
 ENV_FILE = REPO_ROOT / ".env"
 

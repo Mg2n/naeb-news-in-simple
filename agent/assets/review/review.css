@@ -124,3 +124,11 @@ td.num { text-align: end; color: var(--muted); }
 .sent input { width: auto; margin: 0; }
 ul.log { margin: 0; padding-inline-start: 18px; font-size: 13.5px; }
 ul.log li { margin: 3px 0; word-break: break-word; }
+
+/* model checks badge */
+.mc-running { background: var(--amber-bg); color: var(--amber); display: inline-flex; gap: 6px; align-items: center; }
+.mc-done { background: var(--ok-bg); color: var(--ok); }
+.mc-failed { background: var(--red-bg); color: var(--red); display: inline-flex; gap: 8px; align-items: center; }
+.small-spin { width: 10px; height: 10px; border-width: 2px; }
+.mc-retry { display: inline; margin: 0; }
+.mc-retry button { padding: 0 8px; font-size: 12px; border-color: var(--red); color: var(--red); }

@@ -1,0 +1,36 @@
+{# The copy kit panel (also sent alone when the model checks finish). #}
+<section id="kit" class="panel"{% if oob is defined and oob %} hx-swap-oob="true"{% endif %}>
+  <h2>Copy kit</h2>
+  {% if not locked %}
+  <form method="post" action="/issues/{{ slug }}/export" class="inline">
+    <button class="primary" {{ "disabled" if (open_count or busy or mc_pending) }}>
+      {{ "Export copy kit again" if c.get("kit_exported_at") else "Export copy kit" }}</button>
+    {% if mc_pending %}<span class="bad">Blocked: the model checks {{ "failed" if mc_failed else "are still running" }} for story {{ mc_pending|join(", ") }}.</span>
+    {% elif open_count %}<span class="bad">Blocked: {{ open_count }} open failure{{ "s" if open_count != 1 }}. Fix {{ "them" if open_count != 1 else "it" }} or mark reviewed, OK.</span>
+    {% else %}<span class="muted">Writes {{ kit_path }} (same as make kit)</span>{% endif %}
+  </form>
+  {% endif %}
+  {% if kit_files %}
+  <p class="muted">Exported {{ c.kit_exported_at }} to <code>{{ kit_path }}</code></p>
+  <div class="kit-links">
+    <a href="/issues/{{ slug }}/kit/email_ar.html" target="_blank" hx-boost="false">email_ar.html</a>
+    <a href="/issues/{{ slug }}/kit/email_en.html" target="_blank" hx-boost="false">email_en.html</a>
+    <a href="/issues/{{ slug }}/kit/ar/kit.md" target="_blank" hx-boost="false">ar/kit.md</a>
+    <a href="/issues/{{ slug }}/kit/en/kit.md" target="_blank" hx-boost="false">en/kit.md</a>
+    <a href="/issues/{{ slug }}/kit/ar.zip" hx-boost="false">ar.zip</a>
+    <a href="/issues/{{ slug }}/kit/en.zip" hx-boost="false">en.zip</a>
+    <form method="post" action="/issues/{{ slug }}/finder" class="inline"><button>Show in Finder</button></form>
+  </div>
+  <details><summary>{{ kit_files|length }} files</summary>
+    <table class="files">{% for f in kit_files %}
+      <tr><td><a href="/issues/{{ slug }}/kit/{{ f.path }}" target="_blank" hx-boost="false">{{ f.path }}</a></td><td class="num">{{ "%.1f"|format(f.kb) }} KB</td></tr>
+    {% endfor %}</table>
+  </details>
+  {% endif %}
+  {% if status == "kit_exported" %}
+  <form method="post" action="/issues/{{ slug }}/sent" class="inline sent">
+    <label>Sent from Brevo on <input type="date" name="day" value="{{ today }}" required></label>
+    <button>Mark as sent in Brevo</button>
+  </form>
+  {% endif %}
+</section>

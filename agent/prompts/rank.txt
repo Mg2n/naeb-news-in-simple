@@ -12,8 +12,8 @@ gulf_relevance (1 to 5): how much it matters to people in Saudi Arabia and the G
   1 = no link to the Gulf
   Rule: if country is not GLOBAL and not one of {{country_codes}}, gulf_relevance is at most 2, even if the story is in Arabic or the outlet is Arab.
 impact (1 to 5): {{impact_definition}}
-  5 = affects the money or safety of many people; 3 = affects one company's customers; 1 = affects almost no one
-novelty (1 to 5): 5 = real, new news this week; 3 = an update to an ongoing story; 1 = old news, tips, a review, a comparison, a list, a video or an opinion piece
+  5 = affects the money or safety of many people, or tells readers to act now; 3 = affects one company's customers or a few hundred people; 1 = affects almost no one. Count how many readers it touches: of two similar stories, the one that affects more people or is more urgent gets the higher impact. A deadline readers must act on is 5. A company's own announcement that changes nothing for most readers (an award, a partnership between two companies, a new branch or showroom, a sponsorship) is 2.
+novelty (1 to 5): 5 = real, new news this week; 3 = an update to an ongoing story; 1 = old news, tips, a review, a comparison, a list, a video or an opinion piece. A "first" or a "launch" that the text shows happened in an earlier year, or an article that reads like a story re-published from before, is old news: 1.
 simplicity (1 to 5): how easy it is to explain to a normal reader in 60 words. 5 = one clear fact; 1 = needs a lot of technical or financial background
 is_ad: true if it is a pure advertisement or promotion: a sale or offer, a shop or seller promotion, sponsored content or a press release with no news, a product listing, a "buy now" page
 is_minor: true if {{minor_definition}}

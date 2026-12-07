@@ -1,1 +1,3 @@
 Gulf English for car news: write petrol, never gas or gasoline (الجازولين in UAE news is petrol). Petrol station, licence, tyre.
+Say what kind of car it is as the article does: a hybrid or a range-extender (REEV, a petrol engine that charges the battery) is not "an electric car", and its total range is not range "on one charge". Recall parts: translate the part the article names (رفارف = fenders or wheel arches, not wheel covers); if unsure, say "a part on the wheel arch" rather than a different part.
+Launches: say what is new and what it costs; do not praise the car (no "great for families", "comfortable seats").

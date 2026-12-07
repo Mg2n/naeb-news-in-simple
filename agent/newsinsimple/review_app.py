@@ -91,6 +91,52 @@ class Jobs:
             threading.Thread(target=run, daemon=True).start()
 
 
+@dataclass
+class Checkers:
+    """One model-check worker per issue (review.run_model_checks on a thread). A save that
+    queues stories while a worker runs is picked up by that worker. sync=True: inline (tests)."""
+
+    sync: bool = False
+    threads: dict[str, threading.Thread] = field(default_factory=dict)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def alive(self, slug: str) -> bool:
+        t = self.threads.get(slug)
+        return bool(t and t.is_alive())
+
+    def kick(self, slug: str, run: Callable[[], None], more: Callable[[], bool]) -> None:
+        """Start the worker unless one runs. `run` clears the queue; `more` says if stories
+        were queued again after it last looked (then it runs once more)."""
+        with self.lock:
+            if self.alive(slug):
+                return
+
+            def loop() -> None:
+                while True:
+                    try:
+                        run()
+                    except Exception:  # noqa: BLE001 - saved as state "failed" by run()
+                        log.error("model checks for %s failed:\n%s", slug, traceback.format_exc())
+                        with self.lock:
+                            self.threads.pop(slug, None)
+                        return
+                    with self.lock:
+                        if not more():
+                            self.threads.pop(slug, None)
+                            return
+
+            if self.sync:
+                self.threads.pop(slug, None)
+                try:
+                    run()
+                except Exception:  # noqa: BLE001
+                    log.error("model checks for %s failed:\n%s", slug, traceback.format_exc())
+                return
+            t = threading.Thread(target=loop, daemon=True)
+            self.threads[slug] = t
+            t.start()
+
+
 def templates() -> Environment:
     env = Environment(
         loader=FileSystemLoader(TEMPLATES),
@@ -117,7 +163,10 @@ def create_app(
     app = FastAPI(title="News In Simple review", docs_url=None, redoc_url=None, openapi_url=None)
     env = templates()
     jobs = Jobs(sync=sync_jobs)
-    edit_lock = threading.Lock()  # one change to an issue's files at a time
+    checkers = Checkers(sync=sync_jobs)
+    # One change to an issue's files at a time. Re-entrant: a sync model check (tests) runs
+    # inside the save that queued it.
+    edit_lock = threading.RLock()
     make_llm = llm or (lambda: Ollama(load_settings()))
 
     def issue(slug: str) -> tuple[Path, dict[str, Any]]:
@@ -131,6 +180,55 @@ def create_app(
         if review.images_missing(out_dir, content) and not jobs.running(slug):
             with edit_lock:
                 review.rebuild_images(sector, out_dir, content)
+
+    def start_model_checks(slug: str) -> None:
+        out_dir = sector.output_dir / slug
+
+        def run() -> None:
+            review.run_model_checks(sector, out_dir, make_llm(), edit_lock)
+
+        def more() -> bool:
+            content = review.load_content(out_dir)
+            state = review.model_state(content).get("state")
+            return bool(review.model_pending(content)) and state != "failed"
+
+        checkers.kick(slug, run, more)
+
+    def model_checks_ctx(slug: str, content: dict[str, Any]) -> dict[str, Any]:
+        """The badge's state. A queue with no worker (the app restarted) is started again."""
+        state = review.model_state(content)
+        pending = review.model_pending(content)
+        if pending and state.get("state") == "running" and not checkers.alive(slug):
+            start_model_checks(slug)
+            content.update(review.load_content(sector.output_dir / slug))
+            state, pending = review.model_state(content), review.model_pending(content)
+        running = bool(pending) and state.get("state") == "running"
+        failed = bool(pending) and state.get("state") == "failed"
+        return {"mc": state, "mc_pending": pending, "mc_running": running, "mc_failed": failed}
+
+    def issue_ctx(slug: str, out_dir: Path, content: dict[str, Any]) -> dict[str, Any]:
+        """What the issue page and its partials (_checks, _kit, _model_checks) need."""
+        status = review.status(content)
+        job = jobs.by_slug.get(slug)
+        busy = job is not None and job.state == "running"
+        locked = status == review.SENT
+        mc = model_checks_ctx(slug, content)
+        return {
+            "c": content,
+            "slug": slug,
+            "status": status,
+            "locked": locked,
+            "busy": busy,
+            "off": "disabled" if (locked or busy) else "",
+            "job": job,
+            "failures": review.failures(content),
+            "open_count": len(review.open_failures(content)),
+            "warnings": content.get("checks", {}).get("warnings") or [],
+            "kit_files": review.kit_files(sector, slug) if content.get("kit_exported_at") else [],
+            "kit_path": str(kit.kit_dir(sector, slug)),
+            "today": date.today().isoformat(),
+            **mc,
+        }
 
     def page(name: str, **ctx: Any) -> HTMLResponse:
         return HTMLResponse(env.get_template(name).render(sector=sector, **ctx))
@@ -162,27 +260,39 @@ def create_app(
     def issue_page(slug: str, msg: str = "", error: str = "", at: str = "") -> HTMLResponse:
         out_dir, content = issue(slug)
         ensure_images(slug, out_dir, content)
-        warnings = content.get("checks", {}).get("warnings") or []
         return page(
             "issue.html.j2",
-            c=content,
-            slug=slug,
-            status=review.status(content),
-            failures=review.failures(content),
-            open_count=len(review.open_failures(content)),
-            warnings=warnings,
+            **issue_ctx(slug, out_dir, content),
             photos=review.photo_entries(out_dir, content),
-            kit_files=review.kit_files(sector, slug) if content.get("kit_exported_at") else [],
-            kit_path=str(kit.kit_dir(sector, slug)),
             log_lines=review.review_log(out_dir)[-12:],
-            job=jobs.by_slug.get(slug),
             msg=msg,
             error=error,
             at=at,
-            today=date.today().isoformat(),
             templates=sector.meme_templates,
             langs=LANGS,
         )
+
+    @app.get("/issues/{slug}/model-checks", response_class=HTMLResponse)
+    def model_checks(slug: str) -> HTMLResponse:
+        """Polled by the badge while the model checks run. When they are over it also sends
+        the checks and kit panels (htmx out-of-band swaps), so the page needs no reload."""
+        out_dir, content = issue(slug)
+        ctx = issue_ctx(slug, out_dir, content)
+        html = env.get_template("_model_checks.html.j2").render(sector=sector, **ctx)
+        if not ctx["mc_running"]:
+            for name in ("_checks.html.j2", "_kit.html.j2"):
+                part = env.get_template(name).render(sector=sector, oob=True, **ctx)
+                html += part
+        return HTMLResponse(html)
+
+    @app.post("/issues/{slug}/model-checks")
+    def model_checks_again(slug: str) -> Response:
+        def work(out_dir: Path, content: dict[str, Any]) -> str:
+            review.retry_model_checks(out_dir, content)
+            start_model_checks(slug)
+            return "Model checks started again."
+
+        return change(slug, "checks", work)
 
     @app.get("/issues/{slug}/job", response_class=HTMLResponse)
     def job_status(slug: str) -> Response:
@@ -270,10 +380,14 @@ def create_app(
         anchor = form.pop("anchor", "")
 
         def work(out_dir: Path, content: dict[str, Any]) -> str:
-            changed = review.save_texts(sector, out_dir, content, form, make_llm())
+            changed = review.save_texts(sector, out_dir, content, form)
             stories = ", ".join(str(n) for n in sorted(changed))
             what = f"story {stories}" if changed else "the intro"
-            return f"Saved {what}; the checks ran again and the cards were rebuilt."
+            if changed:
+                start_model_checks(slug)
+                return (f"Saved {what}; the code checks ran and the cards were rebuilt. The model "
+                        "checks run in the background (see the badge).")  # fmt: skip
+            return f"Saved {what}; the checks ran again."
 
         return change(slug, anchor, work)
 
@@ -370,7 +484,7 @@ def create_app(
     return app
 
 
-def _locked(lock: threading.Lock, work: Callable[[], None]) -> None:
+def _locked(lock: threading.RLock, work: Callable[[], None]) -> None:
     with lock:
         work()
 

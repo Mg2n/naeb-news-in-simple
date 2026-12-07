@@ -1,14 +1,12 @@
 {% extends "_base.html.j2" %}
 {% block title %}Issue {{ c.issue_number }} ({{ slug }}){% endblock %}
 {% block at %}{{ at }}{% endblock %}
-{% set locked = status == "sent" %}
-{% set busy = job is not none and job.state == "running" %}
-{% set off = "disabled" if (locked or busy) else "" %}
 {% block main %}
 <div class="issue-head">
   <a href="/" class="muted">← All issues</a>
   <h1>Issue #{{ c.issue_number }} <span class="muted">· {{ slug }}</span>
-    <span class="badge s-{{ status }}">{{ status_label[status] }}</span></h1>
+    <span class="badge s-{{ status }}">{{ status_label[status] }}</span>
+    {% include "_model_checks.html.j2" %}</h1>
   {% if c.get("kit_outdated") and status == "draft" %}
   <p class="note warn">Changed since the last export: export the copy kit again before pasting it into Brevo.</p>
   {% endif %}
@@ -26,75 +24,10 @@
 </nav>
 
 {# ---------------- checks ---------------- #}
-<section id="checks" class="panel">
-  <h2>Checks
-    {% if failures %}<span class="bad">{{ failures|length }} failure{{ "s" if failures|length != 1 }}, {{ open_count }} open</span>
-    {% else %}<span class="good">no failures</span>{% endif %}
-    <span class="muted">· {{ warnings|length }} warning{{ "s" if warnings|length != 1 }}</span></h2>
-  {% for f in failures %}
-  <div class="finding {{ 'reviewed' if f.reviewed else 'fail' }}">
-    <div class="tags"><span class="tag">{{ f.check }}</span>
-      {% if f.story %}<a class="tag" href="#story-{{ f.story }}">story {{ f.story }}</a>{% endif %}
-      {% if f.lang %}<span class="tag">{{ f.lang|upper }}</span>{% endif %}</div>
-    <div class="msg">{{ f.message }}</div>
-    {% if f.reviewed %}
-      <div class="ok-note">✓ Reviewed, OK: {{ f.reviewed.note }} <span class="muted">({{ f.reviewed.at }})</span></div>
-    {% elif not locked %}
-      <form method="post" action="/issues/{{ slug }}/reviewed" class="inline">
-        <input type="hidden" name="key" value="{{ f.key }}">
-        <input type="text" name="note" placeholder="Why it is OK (required)" required {{ off }}>
-        <button {{ off }}>Reviewed, OK</button>
-      </form>
-    {% endif %}
-  </div>
-  {% endfor %}
-  {% if warnings %}
-  <details class="warnings"><summary>{{ warnings|length }} warning{{ "s" if warnings|length != 1 }} (do not block the export)</summary>
-    {% for w in warnings %}
-    <div class="finding warn"><div class="tags"><span class="tag">{{ w.check }}</span>
-      {% if w.story %}<span class="tag">story {{ w.story }}</span>{% endif %}
-      {% if w.lang %}<span class="tag">{{ w.lang|upper }}</span>{% endif %}</div>
-      <div class="msg">{{ w.message }}</div></div>
-    {% endfor %}
-  </details>
-  {% endif %}
-</section>
+{% include "_checks.html.j2" %}
 
 {# ---------------- copy kit ---------------- #}
-<section id="kit" class="panel">
-  <h2>Copy kit</h2>
-  {% if not locked %}
-  <form method="post" action="/issues/{{ slug }}/export" class="inline">
-    <button class="primary" {{ "disabled" if (open_count or busy) }}>
-      {{ "Export copy kit again" if c.get("kit_exported_at") else "Export copy kit" }}</button>
-    {% if open_count %}<span class="bad">Blocked: {{ open_count }} open failure{{ "s" if open_count != 1 }}. Fix {{ "them" if open_count != 1 else "it" }} or mark reviewed, OK.</span>
-    {% else %}<span class="muted">Writes {{ kit_path }} (same as make kit)</span>{% endif %}
-  </form>
-  {% endif %}
-  {% if kit_files %}
-  <p class="muted">Exported {{ c.kit_exported_at }} to <code>{{ kit_path }}</code></p>
-  <div class="kit-links">
-    <a href="/issues/{{ slug }}/kit/email_ar.html" target="_blank" hx-boost="false">email_ar.html</a>
-    <a href="/issues/{{ slug }}/kit/email_en.html" target="_blank" hx-boost="false">email_en.html</a>
-    <a href="/issues/{{ slug }}/kit/ar/kit.md" target="_blank" hx-boost="false">ar/kit.md</a>
-    <a href="/issues/{{ slug }}/kit/en/kit.md" target="_blank" hx-boost="false">en/kit.md</a>
-    <a href="/issues/{{ slug }}/kit/ar.zip" hx-boost="false">ar.zip</a>
-    <a href="/issues/{{ slug }}/kit/en.zip" hx-boost="false">en.zip</a>
-    <form method="post" action="/issues/{{ slug }}/finder" class="inline"><button>Show in Finder</button></form>
-  </div>
-  <details><summary>{{ kit_files|length }} files</summary>
-    <table class="files">{% for f in kit_files %}
-      <tr><td><a href="/issues/{{ slug }}/kit/{{ f.path }}" target="_blank" hx-boost="false">{{ f.path }}</a></td><td class="num">{{ "%.1f"|format(f.kb) }} KB</td></tr>
-    {% endfor %}</table>
-  </details>
-  {% endif %}
-  {% if status == "kit_exported" %}
-  <form method="post" action="/issues/{{ slug }}/sent" class="inline sent">
-    <label>Sent from Brevo on <input type="date" name="day" value="{{ today }}" required></label>
-    <button>Mark as sent in Brevo</button>
-  </form>
-  {% endif %}
-</section>
+{% include "_kit.html.j2" %}
 
 {# ---------------- the two emails ---------------- #}
 <section id="emails" class="panel">
@@ -145,7 +78,7 @@
     </div>
     <div class="row">
       <button {{ off }}>Save story {{ n }}</button>
-      <span class="muted">Saving runs the checks again and rebuilds the cards.</span>
+      <span class="muted">Saving runs the code checks and rebuilds the cards at once; the model checks follow in the background.</span>
     </div>
   </form>
   <form method="post" action="/issues/{{ slug }}/stories/{{ n }}/regenerate" class="inline regen"

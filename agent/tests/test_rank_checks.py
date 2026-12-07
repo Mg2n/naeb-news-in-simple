@@ -77,7 +77,7 @@ def test_fetch_leads_downloads_once_and_caches(
 ) -> None:
     calls: list[str] = []
 
-    def fake(url: str) -> FullText:
+    def fake(url: str, data_dir: Any = None) -> FullText:
         calls.append(url)
         if url.endswith("/2"):
             return FullText(url, None)  # failed

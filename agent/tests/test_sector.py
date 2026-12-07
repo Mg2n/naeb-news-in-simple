@@ -63,8 +63,8 @@ def test_default_sector_is_cars_and_valid() -> None:
 
 def test_cars_pack_values(cars: Sector) -> None:
     assert cars.countries_in_scope == ("SA", "AE", "KW", "QA", "BH", "OM")
-    assert cars.score_weights == {"gulf_relevance": 2, "impact": 1, "novelty": 1, "simplicity": 1}
-    assert cars.max_total == 25
+    assert cars.score_weights == {"gulf_relevance": 2, "impact": 2, "novelty": 1, "simplicity": 1}
+    assert cars.max_total == 30
     assert cars.max_non_gulf_picks == 2
     assert cars.primary_country == "SA"
     assert cars.topic_types[0] == "recall" and cars.topic_types[-1] == "other"

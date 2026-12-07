@@ -43,6 +43,7 @@ import yaml
 from PIL import Image
 
 from newsinsimple.config import load_settings
+from newsinsimple.failcache import cached_client
 from newsinsimple.ollama import LLM, InvalidReply, Ollama, ask_json, load_prompt, render
 from newsinsimple.sector import Sector, SectorError, load_active
 
@@ -689,7 +690,7 @@ def run(
     """Find photos for every story (or only story `only`) and save photos.json. `subject`
     (with `only`, from the review app) replaces the search phrase the model chose."""
     llm = llm or Ollama(load_settings())
-    client = client or httpx.Client(headers={"User-Agent": USER_AGENT})
+    client = client or cached_client(sector.data_dir, headers={"User-Agent": USER_AGENT})
     sites = load_press_sites(sector.pack_dir)
     brands = sorted({n for s in sites for n in s.names()})
     data = load_photos(out_dir)

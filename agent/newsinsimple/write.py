@@ -175,6 +175,31 @@ def load_picks(conn: sqlite3.Connection, week: str) -> list[Pick]:
     ]
 
 
+def home_first(picks: Sequence[Pick], home: str) -> tuple[list[Pick], str]:
+    """The best story in the sector's primary_country leads the issue, even when a story from
+    elsewhere scores higher; the others keep their score order. Returns the order and a note
+    for report.md ("" when nothing moved)."""
+    home = home.upper()
+    at = next((i for i, p in enumerate(picks) if p.country == home), None)
+    if not at:  # None: no home story; 0: it already leads
+        return list(picks), ""
+    lead = picks[at]
+    order = [lead, *picks[:at], *picks[at + 1 :]]
+    total = lead.scores.get("total", "?")
+    above = ", ".join(f"{p.title} ({p.country or '?'}, {p.scores.get('total', '?')})"
+                      for p in picks[:at])  # fmt: skip
+    note = (f"{home} story moved to 1 (was {at + 1}): {lead.title} (score {total}); "
+            f"it now leads ahead of {above}")  # fmt: skip
+    return order, note
+
+
+def in_previous_order(picks: Sequence[Pick], previous: dict[str, Any]) -> list[Pick]:
+    """The picks in the order of the previous draft (for --story), so regenerating one story
+    never reorders a draft written before the order rules changed."""
+    ids = [s.get("article_id") for s in previous["en"]["stories"]]
+    return sorted(picks, key=lambda p: ids.index(p.article_id))
+
+
 # ---------- writing ----------
 
 
@@ -759,6 +784,7 @@ def report_md(
     timer: Timer,
     pairs: dict[int, Pair] | None = None,
     intro_pr: Proofread | None = None,
+    order_note: str = "",
 ) -> str:
     out = [
         f"# Issue {number} draft: {slug} ({sector.newsletter_name_en}, sector {sector.id})",
@@ -770,6 +796,8 @@ def report_md(
         rep.to_markdown(),
         "## Stories",
     ]
+    if order_note:
+        out += ["", f"Order: {order_note}"]
     for pick, s in zip(picks, stories, strict=True):
         sc = pick.scores
         out += [
@@ -892,11 +920,15 @@ def write_issue(
         if not picks:
             log.error("No picks for issue %s. Run make rank SECTOR=%s first.", slug, sector.id)
             return 1
+        picks, order_note = home_first(picks, sector.primary_country)
         previous: dict[str, Any] | None = None
         if only is not None:
             previous = load_previous(sector.output_dir / slug, picks, only)
             if previous is None:
                 return 1
+            picks, order_note = in_previous_order(picks, previous), ""
+        if order_note:
+            log.info("Order: %s", order_note)
         issue_id, number = upsert_issue(conn, slug)
         conn.commit()
         log.info("Issue %d (%s): writing %d stories with %s", number, slug, len(picks), model)
@@ -1025,6 +1057,7 @@ def write_issue(
         timer,
         pairs,
         intro_pr,
+        order_note,
     )
     (out_dir / "report.md").write_text(report, encoding="utf-8")
     print_summary(rep, out_dir)
@@ -1042,7 +1075,7 @@ def load_previous(out_dir: Path, picks: Sequence[Pick], only: int) -> dict[str, 
         return None
     content = json.loads(path.read_text(encoding="utf-8"))
     ids = [s.get("article_id") for s in content.get("en", {}).get("stories", [])]
-    if ids != [p.article_id for p in picks]:
+    if sorted(ids, key=str) != sorted((p.article_id for p in picks), key=str):
         log.error("The picks changed since the previous draft: run make write for all stories.")
         return None
     return content

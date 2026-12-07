@@ -14,7 +14,7 @@ SECTOR ?=
 SECTOR_ARG := $(if $(SECTOR),--sector $(SECTOR))
 
 .PHONY: help setup doctor test lint fetch rank sources draft write photos photos-check build preview kit review \
-	schedule unschedule backup new-sector sector-check site-dev site-deploy
+	schedule unschedule backup backup-check kit-check new-sector sector-check site-dev site-deploy
 
 help: ## Show this help (add SECTOR=<id> to any pipeline command)
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-13s %s\n", $$1, $$2}'
@@ -87,7 +87,9 @@ preview: ## Build, then open both emails in the browser (SLUG=YYYY-MM-DD)
 kit: ## Build the copy kit to paste into Brevo by hand: data/<sector>/kits/<slug>/ (SLUG=YYYY-MM-DD)
 	$(AGENT) python -m newsinsimple.kit $(SLUG_ARG) $(SECTOR_ARG)
 
-# Later phases: they fail loudly until built.
+kit-check: ## Run the code-checked items of docs/generation-checklist.md on an exported kit (SLUG=...)
+	@$(AGENT) python -m newsinsimple.kit_check $(SLUG_ARG) $(SECTOR_ARG) $(if $(OFFLINE),--offline)
+
 
 review: ## Start the review app at http://127.0.0.1:8000 (edit, pick meme and photos, export the kit)
 	$(AGENT) python -m newsinsimple.review_app $(SECTOR_ARG)
@@ -98,8 +100,11 @@ schedule: ## Run make draft every Thursday 21:00 Asia/Riyadh with a notification
 unschedule: ## Remove the Thursday make draft job
 	$(AGENT) python scripts/install_schedule.py --uninstall $(SECTOR_ARG)
 
-backup: ## Copy the sector's pipeline.db to data/backups/
-	@$(AGENT) python -m newsinsimple.db --backup $(SECTOR_ARG)
+backup: ## Back up pipeline.db, drafts and kits to data/backups/<sector>-<date>/ (keeps the last 8)
+	@$(AGENT) python -m newsinsimple.backup $(SECTOR_ARG)
+
+backup-check: ## List the sector's backups with their sizes
+	@$(AGENT) python -m newsinsimple.backup --list $(SECTOR_ARG)
 
 # The website (site/) is parked: kept in the repo and tested, not deployed.
 site-dev: ## (Parked) Build and run the website and API locally at http://127.0.0.1:8787

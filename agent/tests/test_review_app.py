@@ -448,3 +448,101 @@ def test_run_draft_notification() -> None:
     run_draft.notify('Say "hi"', run=lambda cmd, **_: calls.append(cmd))
     if sys.platform == "darwin":
         assert calls[0][0] == "osascript" and '\\"hi\\"' in calls[0][2]
+
+
+# ---------- model checks in the background ----------
+
+
+def test_a_save_queues_the_model_checks_and_export_waits(
+    cars: Sector, draft: Path, app: tuple
+) -> None:
+    content = review.load_content(draft)
+    changed = review.save_texts(
+        cars, draft, content, {"s2_en_body": wrong_number(draft, 2, "12", "99")}
+    )
+    assert changed == {2}
+    c = review.load_content(draft)
+    assert c["model_checks"]["state"] == "running" and review.model_pending(c) == [2]
+    # The code checks already ran: the wrong number is a failure before the model answers.
+    assert [(f["check"], f["story"]) for f in c["checks"]["failures"]] == [("numbers", 2)]
+    with pytest.raises(review.ReviewError, match="still running for story 2"):
+        review.export_kit(cars, draft, c)
+    page = app[0].get(f"/issues/{WEEK}")  # no worker yet (as after a restart): started now
+    assert "Model checks done" in page.text  # sync in tests: it ran at once
+    c = review.load_content(draft)
+    assert review.model_pending(c) == [] and c["model_checks"]["state"] == "done"
+    assert "model checks for story 2: 0 failures" in (draft / "report.md").read_text("utf-8")
+
+
+def test_model_checks_replace_only_the_checked_stories_findings(cars: Sector, draft: Path) -> None:
+    content = review.load_content(draft)
+    content["checks"]["failures"] = [
+        {"check": "factcheck", "story": 1, "lang": "en", "message": "old story 1"},
+        {"check": "factcheck", "story": 3, "lang": "en", "message": "old story 3"},
+    ]
+    review.save_content(draft, content)
+    review.save_texts(cars, draft, review.load_content(draft), {"s1_en_headline": "New one"})
+    msg = review.run_model_checks(cars, draft, LLM())
+    assert msg.startswith("Model checks done for story 1")
+    left = [f["message"] for f in review.load_content(draft)["checks"]["failures"]]
+    assert left == ["old story 3"]  # story 1's old finding went, story 3 kept its own
+
+
+def test_a_story_edited_during_its_model_check_is_checked_again(cars: Sector, draft: Path) -> None:
+    review.save_texts(cars, draft, review.load_content(draft), {"s2_en_headline": "First edit"})
+
+    class EditsOnce(LLM):
+        def generate_json(self, prompt: str, schema: dict[str, Any]) -> str:
+            if self.calls == 0:  # the editor saves again while the model works
+                review.save_texts(cars, draft, review.load_content(draft),
+                                  {"s2_en_headline": "Second edit"})  # fmt: skip
+            return super().generate_json(prompt, schema)
+
+    llm = EditsOnce()
+    review.run_model_checks(cars, draft, llm)
+    assert llm.calls == 6  # story 2 checked twice: 3 calls for each version
+    c = review.load_content(draft)
+    assert c["en"]["stories"][1]["headline"] == "Second edit" and review.model_pending(c) == []
+
+
+def test_failed_model_checks_block_the_export_until_run_again(
+    cars: Sector, draft: Path, app: tuple
+) -> None:
+    client, _, _ = app
+    review.save_texts(cars, draft, review.load_content(draft), {"s3_en_headline": "Changed"})
+
+    class Down:
+        def generate_json(self, prompt: str, schema: dict[str, Any]) -> str:
+            raise httpx.ConnectError("connection refused")
+
+    with pytest.raises(review.ReviewError, match="did not answer"):
+        review.run_model_checks(cars, draft, Down())
+    c = review.load_content(draft)
+    assert c["model_checks"]["state"] == "failed" and review.model_pending(c) == [3]
+    r = post(client, f"/issues/{WEEK}/export", {})
+    assert "failed%20for%20story%203" in r.headers["location"]
+    page = client.get(f"/issues/{WEEK}").text
+    assert "Model checks failed" in page and "Run again" in page
+    post(client, f"/issues/{WEEK}/model-checks", {})  # the mocked model answers this time
+    assert review.model_pending(review.load_content(draft)) == []
+    assert (
+        "msg=Copy%20kit%20exported"
+        in post(client, f"/issues/{WEEK}/export", {}).headers["location"]
+    )
+
+
+def test_the_badge_sends_the_panels_when_the_checks_are_over(
+    app: tuple, draft: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _, _ = app
+    html = client.get(f"/issues/{WEEK}/model-checks").text
+    assert 'id="mc"' in html and "Model checks done" in html
+    assert '<section id="checks" class="panel" hx-swap-oob="true">' in html
+    assert '<section id="kit" class="panel" hx-swap-oob="true">' in html
+    c = review.load_content(draft)
+    c["model_checks"] = {"state": "running", "pending": [1], "message": "", "at": "x"}
+    review.save_content(draft, c)
+    # A running worker in a real app: the badge keeps polling and sends no panels.
+    monkeypatch.setattr(review_app.Checkers, "alive", lambda self, slug: True)
+    html = client.get(f"/issues/{WEEK}/model-checks").text
+    assert 'hx-trigger="every 2s"' in html and "hx-swap-oob" not in html

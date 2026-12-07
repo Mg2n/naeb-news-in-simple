@@ -43,6 +43,10 @@ domains:
   spa.gov.sa: {name_ar: وكالة الأنباء السعودية, name_en: Saudi Press Agency}
   saudiauto.com.sa: {name_ar: سعودي أوتو, name_en: Saudi Auto}
   assayyarat.com: {name_ar: السيارات, name_en: Assayyarat}
+  alweeam.com.sa: {name_ar: الوئام, name_en: Alweeam}
+  waya.media: {name_ar: وايا, name_en: Waya}
+  saudishift.com: {name_ar: سعودي شيفت, name_en: Saudi Shift}
+  jawlah.co: {name_ar: جولة, name_en: Jawlah}
   maaal.com: {name_ar: صحيفة مال, name_en: Maaal}
   twaslnews.com: {name_ar: شبكة تواصل الإخبارية, name_en: Tawasul News}
   alshaamal.com: {name_ar: صحيفة الشمال, name_en: Al Shamal}
@@ -66,6 +70,7 @@ domains:
   drivearabia.com: {name_ar: درايف أرابيا, name_en: DriveArabia}
   tbreak.com: {name_ar: تي بريك, name_en: Tbreak}
   # Qatar, Kuwait, Bahrain, Oman
+  alarab.qa: {name_ar: العرب القطرية, name_en: Al Arab}
   al-sharq.com: {name_ar: الشرق القطرية, name_en: Al Sharq (Qatar)}
   raya.com: {name_ar: الراية, name_en: Al Raya}
   gulf-times.com: {name_ar: جلف تايمز, name_en: Gulf Times}
@@ -78,6 +83,7 @@ domains:
   muscatdaily.com: {name_ar: مسقط ديلي, name_en: Muscat Daily}
   # Global
   reuters.com: {name_ar: رويترز, name_en: Reuters}
+  economictimes.indiatimes.com: {name_ar: إيكونوميك تايمز, name_en: The Economic Times}
   electrek.co: {name_ar: إلكتريك, name_en: Electrek}
   insideevs.com: {name_ar: إنسايد إي في إس, name_en: InsideEVs}
   motor1.com: {name_ar: موتور 1, name_en: Motor1}

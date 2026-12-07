@@ -146,8 +146,13 @@ def download_feed(url: str, client: httpx.Client, retries: int = 2, backoff: flo
     return r.content
 
 
-def make_client() -> httpx.Client:
-    return httpx.Client(headers={"User-Agent": USER_AGENT, "Accept-Language": "ar,en;q=0.8"})
+def make_client(data_dir: Path | None = None) -> httpx.Client:
+    """The HTTP client for feeds and articles. With the sector's data_dir, URLs that failed
+    recently are skipped (failcache.py)."""
+    from newsinsimple.failcache import cached_client
+
+    headers = {"User-Agent": USER_AGENT, "Accept-Language": "ar,en;q=0.8"}
+    return cached_client(data_dir, headers=headers)
 
 
 def window_for_google(start_utc: datetime, end_utc: datetime) -> tuple[date, date]:

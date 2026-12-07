@@ -5,8 +5,8 @@ Here are this week's stories:
 {{stories}}
 
 Write:
-- intro_en: one friendly English line (at most 25 words) that opens this week's issue and hints at the stories. No hype words, no emojis.
-- intro_ar: one warm line in simple Modern Standard Arabic with a light Gulf touch (at most 25 words), written directly in Arabic, not translated. Use the past tense for what happened this week, with a clear subject (ارتفعت الأسعار، وصدر قانون جديد), not a list of present-tense verbs. No English words except brand or product names. No emojis.
+- intro_en: one friendly English line (at most 25 words) that opens this week's issue and names what happened, concretely. No hype words, no clichés ("shaping the future", "exciting times"), no emojis.
+- intro_ar: one warm line in simple Modern Standard Arabic with a light Gulf touch (at most 25 words), written directly in Arabic, not translated. Use the past tense for what happened this week, with a clear subject (ارتفعت الأسعار، وصدر قانون جديد), not a list of present-tense verbs. Each verb agrees with its subject (استدعت الشركة، صدر القانون). Name the subject: not "a company" when you can say which. No English words except brand or product names (صالة عرض, not showroom). No emojis.
 - memes: exactly 3 different meme caption options. For each:
   - template: the meme picture it goes with, one id from: {{meme_templates}}
   - idea: in English, the situation the joke is about, in one line
@@ -14,7 +14,7 @@ Write:
   - ar: top_text and bottom_text in Arabic, the same joke written naturally with a light Saudi touch (at most 8 words each)
   - funny: how funny a Gulf reader would find it, from 1 to 10. Be honest: a caption that just repeats a headline is a 2.
 
-A good meme is about the situation and how people feel about it (the moment at the counter, the reaction at home, the habit everyone has), not a repeat of the headline. Do not repeat a headline or its numbers. Be kind: mock no one and no group. Use only facts from the stories above.
+A good meme is about the situation and how people feel about it (the moment at the counter, the reaction at home, the habit everyone has), not a repeat of the headline. Do not repeat a headline or its numbers. It must make sense at once and have a twist; a slogan ("The future is electric") or a description ("Waiting for fuel") is not a joke: rate it 3 or lower. Be kind: mock no one and no group. Use only facts from the stories above, and never contradict them (if new rules were published, do not joke that there are no rules yet).
 
 {{sector_notes}}
 

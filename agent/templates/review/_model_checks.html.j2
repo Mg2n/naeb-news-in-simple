@@ -1,0 +1,12 @@
+{# The model checks badge. While they run it polls every 2 s; the answer that finds them over
+   also carries the checks and kit panels (out-of-band), so the page updates by itself. #}
+{% if mc_running %}
+<span id="mc" class="badge mc-running" hx-get="/issues/{{ slug }}/model-checks" hx-trigger="every 2s"
+  hx-swap="outerHTML" title="Factcheck and Arabic-English comparison of the edited stories">
+  <span class="spinner small-spin"></span> Model checks running · story {{ mc_pending|join(", ") }}</span>
+{% elif mc_failed %}
+<span id="mc" class="badge mc-failed" title="{{ mc.message }}">Model checks failed · story {{ mc_pending|join(", ") }}
+  <form method="post" action="/issues/{{ slug }}/model-checks" class="mc-retry"><button>Run again</button></form></span>
+{% else %}
+<span id="mc" class="badge mc-done" title="Factcheck and Arabic-English comparison">✓ Model checks done{% if mc.get("at") %} · {{ mc.at[11:16] }} UTC{% endif %}</span>
+{% endif %}

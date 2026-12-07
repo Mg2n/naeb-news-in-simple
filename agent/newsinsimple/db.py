@@ -5,10 +5,7 @@ from __future__ import annotations
 import argparse
 import sqlite3
 import sys
-from datetime import datetime
 from pathlib import Path
-
-from newsinsimple.config import DATA_DIR
 
 ARTICLES_DDL = """
 CREATE TABLE IF NOT EXISTS {name} (
@@ -180,37 +177,17 @@ def _migrate_articles(conn: sqlite3.Connection) -> None:
         conn.execute("PRAGMA foreign_keys = ON")
 
 
-def backup(db_path: Path, dest_dir: Path, label: str) -> Path:
-    """Copy a live database (WAL included) to dest_dir/<label>-pipeline-<time>.db."""
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / f"{label}-pipeline-{datetime.now():%Y%m%d-%H%M%S}.db"
-    src = sqlite3.connect(db_path)
-    try:
-        with sqlite3.connect(dest) as out:
-            src.backup(out)
-    finally:
-        src.close()
-    return dest
-
-
 def main(argv: list[str] | None = None) -> int:
     from newsinsimple.sector import SectorError, load_active
 
-    ap = argparse.ArgumentParser(description="Create or back up a sector's pipeline database.")
+    ap = argparse.ArgumentParser(description="Create a sector's pipeline database.")
     ap.add_argument("--sector", help="sector id (default: SECTOR from .env)")
-    ap.add_argument("--backup", action="store_true", help="copy it to data/backups/")
     args = ap.parse_args(argv)
     try:
         sector = load_active(args.sector)
     except SectorError as e:
         print(f"ERROR {e}", file=sys.stderr)
         return 2
-    if args.backup:
-        if not sector.db_path.exists():
-            print(f"No {sector.db_path} yet: run make fetch SECTOR={sector.id}", file=sys.stderr)
-            return 1
-        print(backup(sector.db_path, DATA_DIR / "backups", sector.id))
-        return 0
     sector.output_dir.mkdir(parents=True, exist_ok=True)
     with connect(sector.db_path) as c:
         names = [r["name"] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")]
