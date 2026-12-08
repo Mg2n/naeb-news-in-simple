@@ -432,6 +432,7 @@ def test_launchd_and_task_scheduler_jobs() -> None:
     assert data["StartCalendarInterval"] == {"Weekday": 4, "Hour": 21, "Minute": 0}
     assert data["Label"] == "com.naebai.newsinsimple.draft.cars"
     assert data["ProgramArguments"][-3:] == [str(install_schedule.RUNNER), "--sector", "cars"]
+    assert data["ProgramArguments"][:2] == ["/usr/bin/caffeinate", "-i"]  # no sleep mid-run
     cmd = install_schedule.schtasks(None, (3, 18, 30))
     assert cmd[cmd.index("/D") + 1] == "THU" and cmd[cmd.index("/ST") + 1] == "18:30"
 

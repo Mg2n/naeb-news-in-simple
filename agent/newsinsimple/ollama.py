@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 from collections.abc import Callable
 from typing import Any, Protocol
 
@@ -17,6 +18,7 @@ from newsinsimple.sector import Sector
 log = logging.getLogger("ollama")
 
 JSON_RETRIES = 2  # extra attempts after the first when the reply is not valid JSON
+SERVER_WAITS = (30.0, 90.0)  # seconds before each retry after a 5xx (a model that failed to load)
 
 
 class InvalidReply(ValueError):
@@ -31,11 +33,18 @@ class LLM(Protocol):
 
 class Ollama:
     def __init__(
-        self, settings: Settings, timeout: float = 600.0, model: str | None = None
+        self,
+        settings: Settings,
+        timeout: float = 600.0,
+        model: str | None = None,
+        waits: tuple[float, ...] = SERVER_WAITS,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.url = f"{settings.ollama_url}/api/chat"
         self.model = model or settings.ollama_model
         self.timeout = timeout
+        self.waits = waits
+        self.sleep = sleep
 
     def generate_json(self, prompt: str, schema: dict[str, Any]) -> str:
         body = {
@@ -47,9 +56,24 @@ class Ollama:
             "keep_alive": "15m",
             "options": {"temperature": 0.1, "num_ctx": 8192},
         }
-        r = httpx.post(self.url, json=body, timeout=self.timeout)
-        r.raise_for_status()
-        return str(r.json().get("message", {}).get("content", ""))
+        content = ""
+        for wait in (*self.waits, None):
+            r = httpx.post(self.url, json=body, timeout=self.timeout)
+            if r.status_code < 500:
+                r.raise_for_status()
+                content = str(r.json().get("message", {}).get("content", ""))
+                if content.strip() or wait is None:
+                    break
+                problem = "an empty reply"  # seen right after the Mac woke from sleep
+            elif wait is None:
+                r.raise_for_status()
+            else:
+                problem = f"{r.status_code}"  # usually a model that could not load in time
+            # Wait for Ollama to free memory or finish loading, instead of losing the step.
+            log.warning("Ollama answered %s for %s; trying again in %.0fs", problem, self.model,
+                        wait)  # fmt: skip
+            self.sleep(wait)
+        return content
 
 
 def ask_json[T](

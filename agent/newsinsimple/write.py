@@ -40,6 +40,7 @@ from newsinsimple import fetch, rank
 from newsinsimple.checks import (
     HEADLINE_PROBLEM,
     MAX_HEADLINE_WORDS,
+    MAX_INTRO_WORDS,
     NEW_FACT,
     CheckReport,
     Claim,
@@ -234,18 +235,26 @@ class Why:
     sentence: str
     evidence: str
     found: bool
+    supported: bool | None = None  # the model's answer; None: not asked or no answer
+    reason: str = ""
 
     @property
     def kept(self) -> bool:
-        return bool(self.sentence) and self.found
+        return bool(self.sentence) and self.found and self.supported is not False
 
     def line(self) -> str:
         if not self.sentence:
             return "none written (plain facts only)"
-        if self.found:
-            return f"kept; evidence: {self.evidence!r}"
-        given = f"evidence given: {self.evidence!r}" if self.evidence else "no evidence given"
-        return f"DROPPED, its evidence is not in the article: {self.sentence!r}; {given}"
+        if not self.found:
+            given = f"evidence given: {self.evidence!r}" if self.evidence else "no evidence given"
+            return f"DROPPED, its evidence is not in the article: {self.sentence!r}; {given}"
+        if self.supported is False:
+            return (
+                f"DROPPED, the evidence does not support it ({self.reason}): "
+                f"{self.sentence!r}; evidence: {self.evidence!r}"
+            )
+        support = {True: f"supported ({self.reason})", None: "support not checked"}
+        return f"kept, {support[self.supported]}; evidence: {self.evidence!r}"
 
 
 @dataclass(frozen=True)
@@ -264,10 +273,35 @@ def parse_reply(data: dict[str, Any]) -> Reply:
     return Reply(w, why, evidence)
 
 
-def with_why(reply: Reply, article: str) -> tuple[Written, Why]:
-    """The body with the why-it-matters sentence added when its evidence is in the article;
-    otherwise the plain facts."""
+SUPPORT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {"supported": {"type": "boolean"}, "reason": {"type": "string"}},
+    "required": ["supported", "reason"],
+}
+
+
+def support_why(llm: LLM, template: str, why: Why, title: str) -> Why:
+    """Ask the model whether the evidence supports the why-it-matters sentence. No answer
+    leaves `supported` None: the sentence is kept and the factcheck still reads it."""
+    prompt = render(template, claim=why.sentence, evidence=why.evidence, title=title)
+    try:
+        ok, reason = ask_json(
+            llm, prompt, SUPPORT_SCHEMA, lambda d: (bool(d["supported"]), str(d["reason"]))
+        )
+    except (InvalidReply, httpx.HTTPError) as e:
+        log.warning("Support check failed for %r: %s", why.sentence[:50], e)
+        return replace(why, reason="the model did not answer")
+    return replace(why, supported=ok, reason=" ".join(reason.split()))
+
+
+def with_why(
+    reply: Reply, article: str, judge: Callable[[Why], Why] | None = None
+) -> tuple[Written, Why]:
+    """The body with the why-it-matters sentence added when its evidence is in the article
+    and `judge` (the support check) does not reject it; otherwise the plain facts."""
     why = Why(reply.why, reply.evidence, evidence_in(reply.evidence, article))
+    if judge and why.sentence and why.found:
+        why = judge(why)
     w = reply.written
     if why.kept:
         w = Written(w.headline, f"{w.body.rstrip()} {why.sentence}", w.source_name)
@@ -297,6 +331,7 @@ class WritePrompts:
     write: str  # write_<lang>.txt with the style guide filled in
     factcheck: str | None = None  # None: no factcheck while writing (tests)
     headline: str | None = None  # headline_short.txt; None: no shortening
+    support: str | None = None  # why_support.txt; None: evidence is only matched, not judged
 
 
 @dataclass(frozen=True)
@@ -336,6 +371,11 @@ def write_story(
         prompts = WritePrompts(prompts)
     checker = checker or llm
     article = f"{pick.title}\n{pick.text}"
+    support_tpl = prompts.support
+
+    def judge(why: Why) -> Why:
+        return support_why(checker, support_tpl, why, pick.title) if support_tpl else why
+
     problems: list[str] = []
     claims: list[Claim] | None = None
     written: Written | None = None
@@ -350,8 +390,8 @@ def write_story(
             text=pick.text[:MAX_TEXT_CHARS],
             feedback=feedback,
         )
-        written, why = with_why(ask_json(llm, prompt, WRITE_SCHEMA, parse_reply), article)
-        if why.sentence and not why.found:
+        written, why = with_why(ask_json(llm, prompt, WRITE_SCHEMA, parse_reply), article, judge)
+        if why.sentence and not why.kept:
             log.info("Story %r (%s): why dropped, %s", pick.title[:50], lang, why.line())
         problems = local_problems(written, lang, pick.facts, pick.country)
         claims = None
@@ -554,7 +594,7 @@ def parse_intro_meme(data: dict[str, Any], templates: Sequence[str]) -> IntroMem
 
 
 def write_intro_meme(
-    llm: LLM, template: str, stories: Sequence[StoryDraft], sector: Sector
+    llm: LLM, template: str, stories: Sequence[StoryDraft], sector: Sector, feedback: str = ""
 ) -> IntroMeme:
     listed = "\n".join(
         f"{s.position}. English: {s.en.headline}. {s.en.body}\n"
@@ -562,12 +602,47 @@ def write_intro_meme(
         for s in stories
     )
     prompt = render(template, stories=listed)
+    if feedback:
+        prompt = f"{prompt}\n\n{feedback}"
     return ask_json(
         llm,
         prompt,
         intro_schema(sector.meme_templates),
         lambda d: parse_intro_meme(d, sector.meme_templates),
     )
+
+
+def long_intros(im: IntroMeme) -> dict[str, int]:
+    """Word counts of the intros over MAX_INTRO_WORDS, by language."""
+    counts = {"ar": count_words(im.intro_ar), "en": count_words(im.intro_en)}
+    return {lang: n for lang, n in counts.items() if n > MAX_INTRO_WORDS}
+
+
+def fit_intros(
+    llm: LLM, template: str, stories: Sequence[StoryDraft], sector: Sector, im: IntroMeme
+) -> IntroMeme:
+    """One rewrite when an intro is over MAX_INTRO_WORDS words. Only the too-long intro is
+    replaced, and only by a shorter one; the memes stay from the first reply. An intro still
+    too long fails the length check."""
+    long = long_intros(im)
+    if not long:
+        return im
+    fb = "Your previous answer broke this rule. Write it again and fix it:\n" + "\n".join(
+        f"- intro_{lang} had {n} words; it must have at most {MAX_INTRO_WORDS - 5}. Previous: "
+        f"{im.intro_ar if lang == 'ar' else im.intro_en}"
+        for lang, n in long.items()
+    )
+    log.info("Intro too long (%s): one rewrite", long)
+    try:
+        again = write_intro_meme(llm, template, stories, sector, fb)
+    except InvalidReply as e:
+        log.warning("Intro rewrite failed: %s", e)
+        return im
+    if "ar" in long and count_words(again.intro_ar) < long["ar"]:
+        im = replace(im, intro_ar=again.intro_ar)
+    if "en" in long and count_words(again.intro_en) < long["en"]:
+        im = replace(im, intro_en=again.intro_en)
+    return im
 
 
 def edition_extras(im: IntroMeme | None) -> dict[str, dict[str, str]]:
@@ -1024,6 +1099,7 @@ def write_issue(
 
         fc_tpl = load_prompt("factcheck.txt", sector)
         short_tpl = load_prompt("headline_short.txt", sector)
+        support_tpl = load_prompt("why_support.txt", sector)
         prompts = Prompts(
             write={
                 lang: WritePrompts(
@@ -1034,6 +1110,7 @@ def write_issue(
                     ),
                     fc_tpl,
                     short_tpl,
+                    support_tpl,
                 )
                 for lang in LANGS
             },
@@ -1086,7 +1163,9 @@ def write_issue(
             im = intro_meme_from_content(previous)
         else:
             try:
-                im = write_intro_meme(llm, load_prompt("intro_meme.txt", sector), stories, sector)
+                im_tpl = load_prompt("intro_meme.txt", sector)
+                im = write_intro_meme(llm, im_tpl, stories, sector)
+                im = fit_intros(llm, im_tpl, stories, sector, im)
             except InvalidReply as e:
                 log.warning("Intro and meme failed: %s", e)
         intro_pr = None

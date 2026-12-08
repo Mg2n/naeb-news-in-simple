@@ -48,6 +48,7 @@ from newsinsimple.topic import fold_arabic
 MAX_AGE = timedelta(days=7)
 MAX_BODY_WORDS = 60
 MAX_HEADLINE_WORDS = 8
+MAX_INTRO_WORDS = 25
 MIN_BODY_WORDS = 20
 STORIES_PER_ISSUE = 3
 FACTCHECK_CHARS = 5000  # article text given to the factcheck prompt (the writer sees the same)
@@ -213,6 +214,7 @@ def english_words(text: str) -> list[str]:
 
 
 MIN_EVIDENCE_WORDS = 4  # a shorter "quote" matches almost any article
+EVIDENCE_MATCH = 0.95  # similarity that still counts as the same passage (a one-letter slip)
 _TASHKEEL = re.compile("[\u064b-\u065f\u0670\u0640]")  # harakat, dagger alef, tatweel
 _LETTER_VARIANTS = str.maketrans("أإآٱىةؤئ", "اااايهوي")
 _QUOTE_MARKS = re.compile("[\"'«»“”„‘’`]")
@@ -229,13 +231,31 @@ def normalise_quote(text: str) -> str:
     return " ".join(t.split()).lower().strip(_QUOTE_EDGES)
 
 
+def best_match(quote: str, text: str) -> float:
+    """The highest similarity (difflib ratio, 0 to 1) between `quote` and any run of words in
+    `text` of about the same length (one word shorter or longer)."""
+    words, n = text.split(), len(quote.split())
+    sm = SequenceMatcher(autojunk=False)
+    sm.set_seq2(quote)
+    best = 0.0
+    for size in sorted({max(1, n - 1), n, n + 1}):
+        for i in range(max(1, len(words) - size + 1)):
+            sm.set_seq1(" ".join(words[i : i + size]))
+            if sm.real_quick_ratio() < EVIDENCE_MATCH or sm.quick_ratio() < EVIDENCE_MATCH:
+                continue
+            best = max(best, sm.ratio())
+    return best
+
+
 def evidence_in(evidence: str, article: str) -> bool:
-    """True when the writer's evidence is a real passage of the article (at least
-    MIN_EVIDENCE_WORDS words), after normalise_quote on both."""
+    """True when the writer's evidence is a passage of the article (at least
+    MIN_EVIDENCE_WORDS words), after normalise_quote on both: exactly, or at least
+    EVIDENCE_MATCH similar, so a one-letter slip (ووضحت for وأوضحت) still counts."""
     quote = normalise_quote(evidence)
     if len(quote.split()) < MIN_EVIDENCE_WORDS:
         return False
-    return quote in normalise_quote(article)
+    text = normalise_quote(article)
+    return quote in text or best_match(quote, text) >= EVIDENCE_MATCH
 
 
 _CHAT_DIGITS = re.compile(r"\b[A-Za-z]*[a-z][2357][a-z][A-Za-z]*\b")
@@ -919,6 +939,15 @@ def check_links(
             rep.add("warn", "link", "link is a Google News page, not the outlet", s.position)
 
 
+def check_intro_length(extras: Mapping[str, Mapping[str, str]] | None, rep: CheckReport) -> None:
+    """Each edition's intro has at most MAX_INTRO_WORDS words."""
+    for lang in ("ar", "en"):
+        intro = ((extras or {}).get(lang) or {}).get("intro", "")
+        n = count_words(intro)
+        if n > MAX_INTRO_WORDS:
+            rep.add("fail", "length", f"intro has {n} words (max {MAX_INTRO_WORDS})", None, lang)
+
+
 def check_lengths(stories: Sequence[StoryDraft], rep: CheckReport) -> None:
     rep.ran.append("length")
     for s in stories:
@@ -1195,6 +1224,7 @@ def run_checks(
     check_dates(stories, now, rep)
     check_links(stories, status_of, rep)
     check_lengths(stories, rep)
+    check_intro_length(extras, rep)
     check_numbers(stories, rep)
     check_number_format(stories, rep)
     check_currency(stories, rep)

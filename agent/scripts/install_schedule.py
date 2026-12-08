@@ -8,7 +8,9 @@ macOS: a launchd agent in ~/Library/LaunchAgents. Windows: a Task Scheduler task
 scripts/run_draft.py, which runs make draft and shows a desktop notification when it finishes
 or fails. Both use the computer's own clock, so the time is converted from TIMEZONE (default
 Asia/Riyadh) to local time when you install: install again after moving to another time zone.
-The computer must be on; launchd runs a missed job when the Mac wakes up.
+The computer must be on; launchd runs a missed job when the Mac wakes up. On macOS the job
+runs under `caffeinate -i`, so the Mac does not go to sleep while the draft is being written
+(the screen may still turn off). Nothing else is closed or changed: other apps keep running.
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ REPO = Path(__file__).resolve().parents[2]
 RUNNER = REPO / "agent" / "scripts" / "run_draft.py"
 WEEKDAY = 3  # Thursday (Monday is 0)
 AT = time(21, 0)
+CAFFEINATE = ["/usr/bin/caffeinate", "-i"]  # macOS: no idle sleep until the job exits
 DAYS = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
 
 
@@ -62,7 +65,7 @@ def plist(sector: str | None, slot: tuple[int, int, int]) -> bytes:
     return plistlib.dumps(
         {
             "Label": label(sector),
-            "ProgramArguments": runner_args(sector),
+            "ProgramArguments": [*CAFFEINATE, *runner_args(sector)],
             "WorkingDirectory": str(REPO),
             # launchd counts weekdays from Sunday = 0.
             "StartCalendarInterval": {"Weekday": (weekday + 1) % 7, "Hour": hour, "Minute": minute},

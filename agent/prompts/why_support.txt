@@ -1,0 +1,9 @@
+You check one sentence of a news summary against the article sentence quoted to support it.
+
+Claim (the "why it matters" sentence): {{claim}}
+Evidence (copied from the article): {{evidence}}
+Article title: {{title}}
+
+Does the evidence support the claim? Answer yes only if everything the claim states follows from the evidence: every consequence, number, date, place, group of people and cause. A claim that only tells the reader who the news concerns, or what to note or check, based on what the evidence says, is supported. A claim that adds something the evidence does not say (jobs, fines, penalties, lower prices, "growing interest", a place the evidence does not name, a deadline that has already passed) is not supported. The claim and the evidence may be in different languages.
+
+Reply with JSON only: {"supported": true or false, "reason": "one short line in English"}

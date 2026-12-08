@@ -635,3 +635,113 @@ def test_write_model_defaults_to_ollama_model() -> None:
 
     assert Settings(ollama_model="a").writer == "a"
     assert Settings(ollama_model="a", write_model="b").writer == "b"
+
+
+def test_evidence_with_a_one_letter_slip_still_matches() -> None:
+    from newsinsimple.checks import evidence_in
+
+    article = (
+        "استيفاء الشروط\nوأوضحت الهيئة أن تصحيح وضع المركبة يتم إما بإخراجها من المملكة، "
+        "أو ترسيمها وإصدار لوحات سعودية، من خلال تفويض مخلص جمركي."
+    )
+    slip = "ووضحت الهيئة أن تصحيح وضع المركبة يتم إما بإخراجها من المملكة، أو ترسيمها"
+    assert evidence_in(slip, article)  # ووضحت for وأوضحت
+    assert evidence_in("استيفاء الشروط " + slip, article)  # a heading run into the paragraph
+    other = "وأوضحت الهيئة أن على المالك دفع غرامة مالية قبل إخراج المركبة من المملكة"
+    assert not evidence_in(other, article)
+
+
+def test_why_the_evidence_does_not_support_is_dropped(cars: Sector) -> None:
+    from newsinsimple.write import SUPPORT_SCHEMA  # noqa: F401
+
+    prompts = WritePrompts(en_template(cars), support=load_prompt("why_support.txt", cars))
+    reply = {
+        "headline": "Fuel prices rise 5%",
+        "body": "Saudi Aramco raised fuel prices by 5% on Monday.",
+        "why": "This will create jobs in Saudi Arabia.",
+        "evidence": "The change starts on 1 December.",
+    }
+    writer = QueueLLM(json.dumps(reply))
+    checker = QueueLLM(
+        json.dumps({"supported": False, "reason": "the evidence says nothing about jobs"})
+    )
+    res = write_story(writer, prompts, PICK, "en", checker=checker)
+    assert res.written.body == "Saudi Aramco raised fuel prices by 5% on Monday."
+    assert res.why is not None and res.why.found and res.why.supported is False
+    assert "does not support it (the evidence says nothing about jobs)" in res.why.line()
+    assert "This will create jobs" in checker.prompts[0]
+
+    reply["why"] = "Note the date: the new prices start on 1 December."
+    writer = QueueLLM(json.dumps(reply))
+    checker = QueueLLM(json.dumps({"supported": True, "reason": "the evidence gives the date"}))
+    res = write_story(writer, prompts, PICK, "en", checker=checker)
+    assert res.written.body.endswith("start on 1 December.") and res.why and res.why.kept
+
+
+def intro_reply(ar: str, en: str, cars: Sector) -> str:
+    t = cars.meme_templates[0]
+    cap = {"top_text": "a", "bottom_text": "b"}
+    memes = [{"template": t, "idea": "i", "en": cap, "ar": cap, "funny": 5}] * 3
+    return json.dumps({"intro_ar": ar, "intro_en": en, "memes": memes})
+
+
+def test_a_long_intro_gets_one_rewrite_and_keeps_the_memes(cars: Sector) -> None:
+    from newsinsimple.write import fit_intros, parse_intro_meme
+
+    long_en = " ".join(["word"] * 30)
+    first = parse_intro_meme(
+        json.loads(intro_reply("مقدمة قصيرة", long_en, cars)), cars.meme_templates
+    )
+    llm = QueueLLM(intro_reply("مقدمة أخرى", "A short intro this week.", cars))
+    im = fit_intros(llm, "{{stories}}", [], cars, first)
+    assert im.intro_en == "A short intro this week." and im.intro_ar == "مقدمة قصيرة"
+    assert im.meme_en == first.meme_en
+    assert "intro_en had 30 words" in llm.prompts[0]
+    assert fit_intros(QueueLLM(), "{{stories}}", [], cars, im) is im  # fits: no model call
+
+
+def test_an_intro_over_25_words_fails_the_length_check() -> None:
+    from newsinsimple.checks import CheckReport, check_intro_length
+
+    rep = CheckReport()
+    check_intro_length({"ar": {"intro": "كلمة " * 26}, "en": {"intro": "word " * 25}}, rep)
+    assert [(f.check, f.lang, f.message) for f in rep.failures] == [
+        ("length", "ar", "intro has 26 words (max 25)")
+    ]
+
+
+def test_ollama_retries_a_model_that_failed_to_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from newsinsimple.config import Settings
+    from newsinsimple.ollama import Ollama
+
+    codes = [500, 500, 200]
+    slept: list[float] = []
+
+    def post(url: str, **kw: Any) -> httpx.Response:
+        req = httpx.Request("POST", url)
+        code = codes.pop(0)
+        return httpx.Response(code, json={"message": {"content": "{}"}}, request=req)
+
+    monkeypatch.setattr(httpx, "post", post)
+    llm = Ollama(Settings(), sleep=slept.append)
+    assert llm.generate_json("p", {}) == "{}" and slept == [30.0, 90.0]
+
+    contents = iter(["", "{}"])
+    codes[:] = [200, 200]
+
+    def post_empty(url: str, **kw: Any) -> httpx.Response:
+        req = httpx.Request("POST", url)
+        body = {"message": {"content": next(contents)}}
+        return httpx.Response(codes.pop(0), json=body, request=req)
+
+    monkeypatch.setattr(httpx, "post", post_empty)
+    slept.clear()
+    assert Ollama(Settings(), sleep=slept.append).generate_json("p", {}) == "{}"
+    assert slept == [30.0]  # an empty reply is tried again too
+
+    monkeypatch.setattr(httpx, "post", post)
+    codes[:] = [500, 500, 500]
+    with pytest.raises(httpx.HTTPStatusError):
+        Ollama(Settings(), sleep=slept.append).generate_json("p", {})
