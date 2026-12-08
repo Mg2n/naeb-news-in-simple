@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from html.parser import HTMLParser
@@ -50,8 +51,19 @@ class BuildError(RuntimeError):
 # ---------- finding the issue ----------
 
 
+_SLUG = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def draft_slugs(output_dir: Path) -> list[str]:
+    """The issue drafts in an output folder, oldest first. Only folders named YYYY-MM-DD count:
+    a copy such as 2026-12-13-rehearsal is never taken for an issue."""
+    return sorted(
+        p.parent.name for p in output_dir.glob("*/content.json") if _SLUG.fullmatch(p.parent.name)
+    )
+
+
 def latest_slug(output_dir: Path) -> str:
-    slugs = sorted(p.parent.name for p in output_dir.glob("*/content.json"))
+    slugs = draft_slugs(output_dir)
     if not slugs:
         raise FileNotFoundError(f"No draft in {output_dir}. Run make draft first.")
     return slugs[-1]

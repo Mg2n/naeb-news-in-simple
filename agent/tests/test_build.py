@@ -13,6 +13,7 @@ from newsinsimple.brand import BrandError, load_brand
 from newsinsimple.build_email import (
     BuildError,
     build,
+    draft_slugs,
     email_problems,
     latest_slug,
     longdate,
@@ -206,7 +207,10 @@ def test_latest_slug(tmp_path: Path) -> None:
         (tmp_path / slug).mkdir()
         (tmp_path / slug / "content.json").write_text("{}")
     (tmp_path / "2026-12-13").mkdir()  # no content.json: not a draft
+    (tmp_path / "2026-12-06-rehearsal").mkdir()  # a copy, not an issue
+    (tmp_path / "2026-12-06-rehearsal" / "content.json").write_text("{}")
     assert latest_slug(tmp_path) == "2026-12-06"
+    assert draft_slugs(tmp_path) == ["2026-11-29", "2026-12-06"]
 
 
 def test_build_writes_both_emails(cars: Sector, tmp_path: Path) -> None:

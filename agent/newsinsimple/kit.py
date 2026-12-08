@@ -34,6 +34,7 @@ from newsinsimple.brand import Brand, BrandError, load_brand
 from newsinsimple.build_email import (
     BuildError,
     context,
+    draft_slugs,
     email_problems,
     environment,
     load_issue,
@@ -52,9 +53,7 @@ def kit_dir(sector: Sector, slug: str) -> Path:
 
 def previous_issue(sector: Sector, slug: str) -> tuple[str, int] | None:
     """(slug, issue number) of the latest draft before this one, for last week's solution."""
-    earlier = sorted(
-        p.parent.name for p in sector.output_dir.glob("*/content.json") if p.parent.name < slug
-    )
+    earlier = [s for s in draft_slugs(sector.output_dir) if s < slug]
     if not earlier:
         return None
     prev = earlier[-1]

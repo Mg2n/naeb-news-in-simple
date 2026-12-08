@@ -39,6 +39,7 @@ import httpx
 
 from newsinsimple import kit, photos
 from newsinsimple.brand import load_brand
+from newsinsimple.build_email import draft_slugs
 from newsinsimple.cards import LANGS, build_images, existing_card
 from newsinsimple.checks import (
     INTRO_FACTS,
@@ -121,7 +122,8 @@ def review_log(out_dir: Path) -> list[str]:
 def issues(sector: Sector) -> list[dict[str, Any]]:
     """Every draft of the sector, newest first, with what the list page shows."""
     out = []
-    for path in sorted(sector.output_dir.glob("*/content.json"), reverse=True):
+    for slug in reversed(draft_slugs(sector.output_dir)):
+        path = sector.output_dir / slug / "content.json"
         content = json.loads(path.read_text("utf-8"))
         out.append(
             {
