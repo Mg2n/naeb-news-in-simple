@@ -1,0 +1,171 @@
+{% extends "_base.html.j2" %}
+{#- Ready to send: the issue as the email reads, one language per tab (the same parts as
+    ready/<slug>/issue_<lang>.md, from kit.issue_parts). Click a text to edit it; every block
+    has a Copy button; every image Copy image and Download. -#}
+{% block title %}Ready to send #{{ c.issue_number }} ({{ slug }}){% endblock %}
+{% block at %}{{ at }}{% endblock %}
+
+{% macro block(id, field, text, label="", tag="div", cls="", number="") -%}
+<div class="rb {{ cls }}" id="{{ id }}">
+  <div class="rb-tools">
+    {% if label %}<span class="rb-label">{{ label }}</span>{% endif %}
+    <button type="button" class="tool" data-copy="#{{ id }} .rb-text .value">Copy</button>
+    {% if field and not locked %}<button type="button" class="tool" data-edit="{{ id }}">Edit</button>{% endif %}
+  </div>
+  <{{ tag }} class="rb-text{{ ' editable' if field and not locked }}"{% if field and not locked %} data-edit="{{ id }}" title="Click to edit"{% endif %}>{% if number %}<span class="num" aria-hidden="true">{{ number }}. </span>{% endif %}<span class="value">{{ text }}</span></{{ tag }}>
+  {% if field and not locked %}
+  <form class="rb-form" method="post" action="/issues/{{ slug }}/ready/save" hidden>
+    <input type="hidden" name="field" value="{{ field }}">
+    <input type="hidden" name="lang" value="{{ lang }}">
+    <input type="hidden" name="anchor" value="{{ id }}">
+    <textarea name="value" rows="{{ 2 if text|length < 120 else 5 }}" dir="auto">{{ text }}</textarea>
+    <div class="rb-actions"><button class="primary">Save</button>
+      <button type="button" class="tool" data-cancel="{{ id }}">Cancel</button></div>
+  </form>
+  {% endif %}
+</div>
+{%- endmacro %}
+
+{% macro picture(src, name, alt, cls="") -%}
+{% set ext = src.split("?")[0].rsplit(".", 1)[1] %}
+<figure class="rimg {{ cls }}">
+  <img src="{{ src }}" alt="{{ alt }}">
+  <figcaption class="rb-tools">
+    <button type="button" class="tool" data-copy-image="{{ src }}">Copy image</button>
+    <a class="tool" href="{{ src }}" download="{{ name }}_{{ lang }}.{{ ext }}" hx-boost="false">Download</a>
+  </figcaption>
+</figure>
+{%- endmacro %}
+
+{% block main %}
+<div class="issue-head">
+  <a href="/issues/{{ slug }}" class="muted">← Issue page</a>
+  <h1>Ready to send · Issue #{{ c.issue_number }} <span class="muted">· {{ slug }}</span>
+    <span class="badge s-{{ status }}">{{ status_label[status] }}</span>
+    {% include "_model_checks.html.j2" %}</h1>
+  {% if c.get("kit_outdated") and status == "draft" %}
+  <p class="note warn">Changed since the last export. Export again before sending
+    {%- if open_count %} (first fix the {{ open_count }} open failure{{ "s" if open_count != 1 }} on the <a href="/issues/{{ slug }}#checks">issue page</a>){% endif %}.
+    <form method="post" action="/issues/{{ slug }}/ready/export" class="inline"><input type="hidden" name="lang" value="{{ lang }}">
+      <button class="primary" {{ "disabled" if (open_count or busy or mc_pending) }}>Export again</button></form></p>
+  {% endif %}
+  {% if locked %}<p class="note">Sent on {{ c.sent_at }}. This issue can no longer be changed.</p>{% endif %}
+</div>
+
+{% if msg %}<div class="flash ok">{{ msg }}</div>{% endif %}
+{% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+
+<div class="ready-bar">
+  <nav class="tabs">
+    <a href="/issues/{{ slug }}/ready?lang=ar" class="{{ 'on' if lang == 'ar' }}" lang="ar">العربية</a>
+    <a href="/issues/{{ slug }}/ready?lang=en" class="{{ 'on' if lang == 'en' }}">English</a>
+  </nav>
+  <button type="button" class="primary" id="copy-email">Copy whole email</button>
+  <span class="muted small">Copies the text with its formatting, without images: add images with the image buttons.</span>
+  {% if status == "kit_exported" %}
+  <form method="post" action="/issues/{{ slug }}/ready/sent" class="inline sent">
+    <input type="hidden" name="lang" value="{{ lang }}">
+    <label>Sent on <input type="date" name="day" value="{{ today }}" required></label>
+    <button>Mark as sent</button>
+  </form>
+  {% endif %}
+</div>
+
+<section class="panel send-fields" dir="{{ p.dir }}" lang="{{ lang }}">
+  {{ block("subject", "subject_" ~ lang, p.subject, p.labels.subject) }}
+  {{ block("preview", "preview_" ~ lang, p.preview, p.labels.preview) }}
+  <p class="muted small" dir="ltr">Empty or unchanged, the subject is "{{ p.defaults.subject }}" and the preview text the other headlines.</p>
+</section>
+
+<article class="email-view" id="email" dir="{{ p.dir }}" lang="{{ lang }}" style="--brand: {{ p.c.primary }}; --accent: {{ p.c.accent }}; --bg: {{ p.c.background }}; --text: {{ p.c.text }};">
+  <header class="ev-head">
+    {{ picture(p.logo, "logo", p.name, "logo") }}
+    <div class="ev-num">{{ p.words.issue_label }} · {{ p.date }}</div>
+  </header>
+  <div class="ev-sheet">
+    {{ block("intro", "intro_" ~ lang, p.intro, cls="intro") }}
+
+    {% for s in p.stories %}
+    <section class="ev-story" id="story-{{ s.position }}">
+      {{ picture(s.image, "card_" ~ s.position, s.card_alt) }}
+      {% if s.photo_credit %}{{ block("credit-" ~ s.position, "", s.photo_credit, cls="credit") }}{% endif %}
+      {{ block("headline-" ~ s.position, "s" ~ s.position ~ "_" ~ lang ~ "_headline", s.headline, tag="h2", cls="headline", number=s.position) }}
+      {{ block("body-" ~ s.position, "s" ~ s.position ~ "_" ~ lang ~ "_body", s.body, tag="p") }}
+      <div class="rb source" id="source-{{ s.position }}">
+        <div class="rb-tools"><button type="button" class="tool" data-copy="#source-{{ s.position }} .rb-text">Copy</button></div>
+        <p class="rb-text">{{ p.words.source_label }}: <a href="{{ s.source_url }}" target="_blank" hx-boost="false">{{ s.source_name }}</a></p>
+      </div>
+    </section>
+    {% endfor %}
+
+    <section class="ev-meme" id="meme">
+      <h2>{{ p.words.meme_title }}</h2>
+      {{ picture(p.meme.image, "meme", p.words.meme_alt ~ ": " ~ p.meme.top_text ~ " / " ~ p.meme.bottom_text) }}
+      {{ block("meme-top", "meme_top_" ~ lang, p.meme.top_text, "Meme caption, top", cls="caption") }}
+      {{ block("meme-bottom", "meme_bottom_" ~ lang, p.meme.bottom_text, "Meme caption, bottom", cls="caption") }}
+    </section>
+  </div>
+
+  <section class="ev-puzzle" id="mishwar">
+    <h2>{{ p.puzzle.name }}</h2>
+    {{ block("teaser", "", p.puzzle.teaser) }}
+    {{ picture(p.puzzle.image, "mishwar", p.puzzle.name ~ " #" ~ p.number) }}
+  </section>
+  {% if p.puzzle.solution %}
+  <section class="ev-sheet ev-solution" id="solution">
+    <h2>{{ p.words.solution_title }}</h2>
+    {{ picture(p.puzzle.solution.image, "last_week_solution", p.puzzle.name ~ " #" ~ p.puzzle.solution.number) }}
+  </section>
+  {% endif %}
+
+  <footer class="ev-foot" id="footer">
+    {{ block("footer", "footer_" ~ lang, p.words.footer_why, cls="foot") }}
+    <p><span class="unsub">{{ p.words.unsub_label }}</span> <code dir="ltr">{{ p.brevo_unsubscribe }}</code></p>
+    <p>{{ p.words.made_by }}</p>
+  </footer>
+</article>
+
+{#- What "Copy whole email" puts on the clipboard: simple HTML with inline styles (it pastes
+    with its formatting into Gmail or Brevo's editor) and the same as plain text. No images. -#}
+<template id="copy-html"><div dir="{{ p.dir }}" lang="{{ lang }}" style="font-family:{{ p.font }};font-size:16px;line-height:1.7;color:{{ p.c.text }};text-align:{{ 'right' if p.dir == 'rtl' else 'left' }};max-width:600px;">
+<p style="margin:0 0 6px;color:#5F5A52;font-size:13px;">{{ p.words.issue_label }} · {{ p.date }}</p>
+<p style="margin:0 0 18px;font-size:18px;">{{ p.intro }}</p>
+{% for s in p.stories %}<h2 style="margin:22px 0 8px;font-size:21px;line-height:1.5;font-weight:700;"><span style="color:{{ p.c.accent }};">{{ s.position }}.</span> {{ s.headline }}</h2>
+<p style="margin:0 0 8px;">{{ s.body }}</p>
+<p style="margin:0 0 6px;font-size:14px;color:#5F5A52;">{{ p.words.source_label }}: <a href="{{ s.source_url }}" style="color:{{ p.c.primary }};font-weight:600;">{{ s.source_name }}</a></p>
+{% if s.photo_credit %}<p style="margin:0 0 6px;font-size:12px;color:#5F5A52;">{{ s.photo_credit }}</p>{% endif %}
+{% endfor %}<h2 style="margin:24px 0 8px;font-size:20px;font-weight:700;">{{ p.words.meme_title }}</h2>
+<p style="margin:0 0 8px;">{{ p.meme.top_text }}<br>{{ p.meme.bottom_text }}</p>
+<h2 style="margin:24px 0 8px;font-size:20px;font-weight:700;">{{ p.puzzle.name }}</h2>
+<p style="margin:0 0 8px;">{{ p.puzzle.teaser }}</p>
+{% if p.puzzle.solution %}<h2 style="margin:24px 0 8px;font-size:20px;font-weight:700;">{{ p.words.solution_title }}</h2>
+{% endif %}<p style="margin:28px 0 4px;font-size:13px;color:#5F5A52;text-align:center;">{{ p.words.footer_why }}<br><a href="{{ p.brevo_unsubscribe }}" style="color:{{ p.c.primary }};">{{ p.words.unsub_label }}</a><br>{{ p.words.made_by }}</p>
+</div></template>
+<textarea id="copy-text" hidden>{{ p.words.issue_label }} · {{ p.date }}
+
+{{ p.intro }}
+{% for s in p.stories %}
+
+{{ s.position }}. {{ s.headline }}
+
+{{ s.body }}
+
+{{ p.words.source_label }}: {{ s.source_name }} ({{ s.source_url }})
+{% if s.photo_credit %}{{ s.photo_credit }}
+{% endif %}{% endfor %}
+{{ p.words.meme_title }}
+{{ p.meme.top_text }}
+{{ p.meme.bottom_text }}
+
+{{ p.puzzle.name }}
+{{ p.puzzle.teaser }}
+{% if p.puzzle.solution %}
+{{ p.words.solution_title }}
+{% endif %}
+{{ p.words.footer_why }}
+{{ p.words.unsub_label }}: {{ p.brevo_unsubscribe }}
+{{ p.words.made_by }}</textarea>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="/static/ready.js"></script>
+{% endblock %}

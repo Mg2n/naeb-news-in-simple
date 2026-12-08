@@ -154,6 +154,10 @@ def context(
         "number": content["issue_number"],
         "name": edition["newsletter_name"],
         "intro": edition["intro"],
+        # Set on the Ready to send page; empty means the default (kit.subject_line, ...).
+        "subject": edition.get("subject") or "",
+        "preview": edition.get("preview") or "",
+        "footer": edition.get("footer") or "",
         "stories": stories,
         "meme": {**meme, "image": f"{image_base}/meme_{lang}.png"},
         "logo": f"{image_base}/logo_{lang}.png",

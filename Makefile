@@ -13,7 +13,7 @@ STORY ?=
 SECTOR ?=
 SECTOR_ARG := $(if $(SECTOR),--sector $(SECTOR))
 
-.PHONY: help setup doctor test lint fetch rank sources draft write photos photos-check build preview kit review \
+.PHONY: help setup doctor test lint fetch rank sources draft write photos photos-check build preview kit review launcher \
 	schedule unschedule backup backup-check kit-check new-sector sector-check site-dev site-deploy
 
 help: ## Show this help (add SECTOR=<id> to any pipeline command)
@@ -93,6 +93,9 @@ kit-check: ## Run the code-checked items of docs/generation-checklist.md on an e
 
 review: ## Start the review app at http://127.0.0.1:8000 (edit, pick meme and photos, export the kit)
 	$(AGENT) python -m newsinsimple.review_app $(SECTOR_ARG)
+
+launcher: ## Create "News In Simple.app" on the Desktop: starts make review, opens the latest Ready to send page
+	$(AGENT) python scripts/make_launcher.py
 
 schedule: ## Run make draft every Thursday 21:00 Asia/Riyadh with a notification (DRY=1 to preview)
 	$(AGENT) python scripts/install_schedule.py $(SECTOR_ARG) $(if $(DRY),--dry-run)

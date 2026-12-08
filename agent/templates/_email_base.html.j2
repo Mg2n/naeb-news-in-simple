@@ -118,7 +118,7 @@
 
   {#- Footer -#}
   <tr><td class="pad" align="center" style="padding:24px 24px 8px;font-family:{{ font }};font-size:13px;line-height:22px;color:#5F5A52;text-align:center;">
-    <span class="muted">{% block footer_why %}{% endblock %}</span><br>
+    <span class="muted">{% if footer %}{{ footer }}{% else %}{% block footer_why %}{% endblock %}{% endif %}</span><br>
     {% if web_url %}
     <a class="link" href="{{ web_url }}" style="color:{{ c.primary }};">{% block web_label %}{% endblock %}</a>
     &nbsp;·&nbsp;

@@ -1,8 +1,10 @@
 """The review app (FastAPI TestClient, the model mocked): edits, checks, reviewed-OK, meme and
 photo pickers, export, sent, regenerate, find photos, and the schedule scripts."""
 
+import html
 import io
 import json
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -554,12 +556,10 @@ def test_failed_model_checks_block_the_export_until_run_again(
     assert "Model checks failed" in page and "Run again" in page
     post(client, f"/issues/{WEEK}/model-checks", {})  # the mocked model answers this time
     assert review.model_pending(review.load_content(draft)) == []
-    assert (
-        "msg=Copy%20kit%20exported"
-        in post(client, f"/issues/{WEEK}/export", {}).headers["location"]
-    )
-    ready = kit.ready_dir(cars, WEEK)  # opened in Finder, issue_ar.md in the Markdown app
-    assert ready_opened == [ready] and (ready / "issue_ar.md").exists()
+    to = post(client, f"/issues/{WEEK}/export", {}).headers["location"]
+    assert to.startswith(f"/issues/{WEEK}/ready?lang=ar&msg=Copy%20kit%20exported")
+    ready = kit.ready_dir(cars, WEEK)  # the backup; the app shows its own page instead
+    assert ready_opened == [] and (ready / "issue_ar.md").exists()
 
 
 def test_the_badge_sends_the_panels_when_the_checks_are_over(
@@ -577,3 +577,109 @@ def test_the_badge_sends_the_panels_when_the_checks_are_over(
     monkeypatch.setattr(review_app.Checkers, "alive", lambda self, slug: True)
     html = client.get(f"/issues/{WEEK}/model-checks").text
     assert 'hx-trigger="every 2s"' in html and "hx-swap-oob" not in html
+
+
+# ---------- Ready to send ----------
+
+
+def _ready(client: TestClient, lang: str = "ar") -> str:
+    r = client.get(f"/issues/{WEEK}/ready?lang={lang}", follow_redirects=False)
+    assert r.status_code == 200, r.headers.get("location")
+    return r.text
+
+
+def _save(client: TestClient, field: str, value: str, lang: str = "en") -> str:
+    data = {"field": field, "value": value, "lang": lang, "anchor": "x"}
+    return post(client, f"/issues/{WEEK}/ready/save", data).headers["location"]
+
+
+def test_ready_opens_after_export_and_reads_like_the_email(app: tuple, draft: Path) -> None:
+    client, _, _ = app
+    r = client.get(f"/issues/{WEEK}/ready", follow_redirects=False)
+    assert "Export%20the%20copy%20kit%20first" in r.headers["location"]  # not exported yet
+    post(client, f"/issues/{WEEK}/export", {})
+    c = content(draft)
+    ar, en = _ready(client, "ar"), _ready(client, "en")
+    assert 'id="email" dir="rtl" lang="ar"' in ar and 'id="email" dir="ltr" lang="en"' in en
+    md = (kit.ready_dir(_sector(draft), WEEK) / "issue_en.md").read_text("utf-8")
+    subject = md.split("```text\n")[1].split("\n```")[0]
+    assert html.escape(subject, quote=False) in en  # the same subject as issue_en.md
+    for s in c["en"]["stories"]:
+        assert html.escape(s["headline"], quote=False) in en
+        assert f'name="field" value="s{s["position"]}_en_body"' in en  # click to edit
+    for s in c["ar"]["stories"]:
+        assert html.escape(s["headline"], quote=False) in ar
+    assert en.count('data-copy-image="') == en.count("download=") >= 6  # logo, 3 cards, ...
+    assert re.search(r'download="card_1_en\.(png|jpg)"', en) and 'id="copy-html"' in en
+    assert "add images with the image buttons" in en and "Mark as sent" in en
+    assert 'id="mc"' in en  # the model checks badge
+    for src in re.findall(r'data-copy-image="([^"]+)"', en):
+        assert client.get(html.unescape(src)).status_code == 200, src
+    assert client.get("/static/ready.js").status_code == 200
+    assert client.get("/latest", follow_redirects=False).headers["location"] == (
+        f"/issues/{WEEK}/ready"
+    )
+    assert f'href="/issues/{WEEK}/ready"' in client.get(f"/issues/{WEEK}").text
+
+
+def test_ready_edits_save_the_draft(app: tuple, draft: Path) -> None:
+    client, _, _ = app
+    post(client, f"/issues/{WEEK}/export", {})
+    to = _save(client, "s1_en_headline", "A sharper headline", "en")
+    assert to.startswith(f"/issues/{WEEK}/ready?lang=en&msg=Saved") and "at=x" in to
+    c = content(draft)
+    assert c["en"]["stories"][0]["headline"] == "A sharper headline"
+    assert c["status"] == review.DRAFT and c["kit_outdated"]  # export again before sending
+    assert "Export again" in _ready(client, "en")
+
+    _save(client, "subject_en", "Big week for drivers")
+    _save(client, "preview_ar", "معاينة قصيرة", "ar")
+    _save(client, "footer_en", "You asked for this.")
+    c = content(draft)
+    assert (c["en"]["subject"], c["ar"]["preview"], c["en"]["footer"]) == (
+        "Big week for drivers", "معاينة قصيرة", "You asked for this.")  # fmt: skip
+    assert "You asked for this." in client.get(f"/issues/{WEEK}/email/en").text
+    log_text = (draft / "report.md").read_text("utf-8")
+    assert "edited the subject (en): '(default)' -> 'Big week for drivers'" in log_text
+    assert "follows%20the%20default%20again" in _save(client, "subject_en", "")
+    assert "subject" not in content(draft)["en"]
+
+    _save(client, "meme_top_ar", "سطر جديد", "ar")
+    c = content(draft)
+    assert c["ar"]["meme"]["top_text"] == "سطر جديد" and c["meme_custom"]
+    assert c["en"]["meme"]["top_text"]  # the other captions are kept
+    assert "Unknown%20text" in _save(client, "price_en", "x")
+
+    post(client, f"/issues/{WEEK}/ready/export", {"lang": "en"})
+    md = (kit.ready_dir(_sector(draft), WEEK) / "issue_en.md").read_text("utf-8")
+    assert "A sharper headline" in md and "You asked for this." in md
+
+
+def test_mark_as_sent_from_ready_locks_it(app: tuple, draft: Path) -> None:
+    client, _, _ = app
+    post(client, f"/issues/{WEEK}/export", {})
+    to = post(client, f"/issues/{WEEK}/ready/sent", {"day": "2026-11-29", "lang": "en"})
+    assert to.headers["location"].startswith(f"/issues/{WEEK}/ready?lang=en&msg=Marked")
+    assert content(draft)["status"] == review.SENT
+    page = _ready(client, "en")
+    assert "Sent on 2026-11-29" in page and "rb-form" not in page and "Copy image" in page
+    assert "can%20no%20longer" in _save(client, "subject_en", "Too late")
+
+
+# ---------- Desktop launcher ----------
+
+
+def test_launcher_runs_the_open_script(tmp_path: Path) -> None:
+    import make_launcher
+
+    script = make_launcher.applescript(Path('/x/my "repo"/open_review.sh'))
+    assert 'quoted form of "/x/my \\"repo\\"/open_review.sh"' in script
+    assert "display dialog" in script  # a failed start is shown, not silent
+    calls: list[list[str]] = []
+    old = tmp_path / make_launcher.NAME
+    old.mkdir()
+    (old / "stale").write_text("x")
+    make_launcher.build(old, run=lambda cmd, check: calls.append(cmd))
+    assert not old.exists() and calls[0][:3] == ["osacompile", "-o", str(old)]
+    sh = make_launcher.SCRIPT.read_text("utf-8")
+    assert "make review" in sh and '"$URL/latest"' in sh and "127.0.0.1:8000" in sh

@@ -29,6 +29,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 from jinja2 import Environment
 
 from newsinsimple import mishwar
@@ -68,41 +69,57 @@ def ready_image_names(lang: str, folder: Path) -> dict[str, str]:
             and p.suffix in (".png", ".jpg")}  # fmt: skip
 
 
-def issue_markdown(env: Environment, ctx: dict[str, Any], names: dict[str, str]) -> str:
-    """The issue as it reads in the email, top to bottom, with `names` for the image files."""
+def issue_parts(
+    env: Environment, ctx: dict[str, Any], image: Callable[[str], str] = lambda p: p
+) -> dict[str, Any]:
+    """Everything the issue shows, top to bottom, for issue_<lang>.md and the review app's
+    Ready to send page. `image` maps each kit image path (ar/card_1.jpg) to where it is read."""
     lang = ctx["lang"]
     keys = ("issue_label", "source_label", "meme_title", "meme_alt", "footer_why", "unsub_label",
             "made_by")  # fmt: skip
-    words = {k: _block(env, lang, k, ctx) for k in keys}
+    words = _words(env, ctx, keys)
     if ctx["puzzle"].get("solution"):
         words["solution_title"] = _block(env, lang, "solution_title", ctx)
-
-    def local(path: str) -> str:
-        return names[Path(path).name]
-
-    stories = [{**s, "image": local(s["image"])} for s in ctx["stories"]]
-    puzzle = {**ctx["puzzle"], "image": local(ctx["puzzle"]["image"])}
+    puzzle = {**ctx["puzzle"], "image": image(ctx["puzzle"]["image"])}
     if puzzle.get("solution"):
-        puzzle["solution"] = {**puzzle["solution"], "image": local(puzzle["solution"]["image"])}
-    return (
-        env.overlay(autoescape=False)
-        .get_template("issue.md.j2")
-        .render(
-            **{
-                **ctx,
-                "stories": stories,
-                "puzzle": puzzle,
-                "logo": local(ctx["logo"]),
-                "meme": {**ctx["meme"], "image": local(ctx["meme"]["image"])},
-            },
-            words=words,
-            labels=READY_LABELS[lang],
-            subject=subject_line(ctx, words["issue_label"]),
-            preview=preview_text(ctx),
-            date=longdate(ctx["slug"], lang),
-            brevo_unsubscribe=BREVO_UNSUBSCRIBE,
-        )
-    )
+        puzzle["solution"] = {**puzzle["solution"], "image": image(puzzle["solution"]["image"])}
+    return {
+        **ctx,
+        "stories": [{**s, "image": image(s["image"])} for s in ctx["stories"]],
+        "puzzle": puzzle,
+        "logo": image(ctx["logo"]),
+        "meme": {**ctx["meme"], "image": image(ctx["meme"]["image"])},
+        "words": words,
+        "labels": READY_LABELS[lang],
+        "subject": subject_line(ctx, words["issue_label"]),
+        "preview": preview_text(ctx),
+        "date": longdate(ctx["slug"], lang),
+        "brevo_unsubscribe": BREVO_UNSUBSCRIBE,
+    }
+
+
+def issue_markdown(env: Environment, ctx: dict[str, Any], names: dict[str, str]) -> str:
+    """The issue as it reads in the email, top to bottom, with `names` for the image files."""
+    parts = issue_parts(env, ctx, lambda path: names[Path(path).name])
+    return env.overlay(autoescape=False).get_template("issue.md.j2").render(**parts)
+
+
+REVIEW_URL = "http://127.0.0.1:8000"
+
+
+def open_after_export(folder: Path, slug: str, run: Callable[..., Any] = subprocess.Popen) -> None:
+    """make kit: the review app's Ready to send page when the app is running, else the ready/
+    folder and issue_ar.md (the backup)."""
+    try:
+        up = httpx.get(f"{REVIEW_URL}/", timeout=1).status_code == 200
+    except httpx.HTTPError:
+        up = False
+    if up:
+        import webbrowser
+
+        webbrowser.open(f"{REVIEW_URL}/issues/{slug}/ready")
+    else:
+        open_ready(folder, run)
 
 
 def open_ready(folder: Path, run: Callable[..., Any] = subprocess.Popen) -> None:
@@ -141,20 +158,26 @@ def _block(env: Environment, lang: str, name: str, ctx: dict[str, Any]) -> str:
 
 
 def subject_line(ctx: dict[str, Any], issue_label: str) -> str:
-    return f"{issue_label}: {ctx['stories'][0]['headline']}"
+    """The editor's subject (Ready to send page), else "<issue label>: <first headline>"."""
+    return ctx.get("subject") or f"{issue_label}: {ctx['stories'][0]['headline']}"
 
 
 def preview_text(ctx: dict[str, Any]) -> str:
-    """The line inbox lists show after the subject: the other headlines."""
-    return " · ".join(s["headline"] for s in ctx["stories"][1:])
+    """The line inbox lists show after the subject: the editor's, else the other headlines."""
+    return ctx.get("preview") or " · ".join(s["headline"] for s in ctx["stories"][1:])
+
+
+def _words(env: Environment, ctx: dict[str, Any], keys: tuple[str, ...]) -> dict[str, str]:
+    """The email's fixed words (template blocks), with the editor's footer line if set."""
+    words = {k: _block(env, ctx["lang"], k, ctx) for k in keys}
+    if ctx.get("footer") and "footer_why" in words:
+        words["footer_why"] = ctx["footer"]
+    return words
 
 
 def kit_markdown(env: Environment, ctx: dict[str, Any], has_solution: bool) -> str:
     lang = ctx["lang"]
-    words = {
-        k: _block(env, lang, k, ctx)
-        for k in ("issue_label", "source_label", "meme_title", "footer_why", "made_by")
-    }
+    words = _words(env, ctx, ("issue_label", "source_label", "meme_title", "footer_why", "made_by"))
     if has_solution:
         words["solution_title"] = _block(env, lang, "solution_title", ctx)
     # Markdown, not HTML: no escaping (a source link keeps its "&").
@@ -162,13 +185,15 @@ def kit_markdown(env: Environment, ctx: dict[str, Any], has_solution: bool) -> s
         env.overlay(autoescape=False)
         .get_template("kit.md.j2")
         .render(
-            **ctx,
-            words=words,
-            subject=subject_line(ctx, words["issue_label"]),
-            preview=preview_text(ctx),
-            date=longdate(ctx["slug"], lang),
-            has_solution=has_solution,
-            brevo_unsubscribe=BREVO_UNSUBSCRIBE,
+            **{
+                **ctx,
+                "words": words,
+                "subject": subject_line(ctx, words["issue_label"]),
+                "preview": preview_text(ctx),
+                "date": longdate(ctx["slug"], lang),
+                "has_solution": has_solution,
+                "brevo_unsubscribe": BREVO_UNSUBSCRIBE,
+            }
         )
     )
 
@@ -282,7 +307,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"next_week/ holds this puzzle's solution for the {next_sunday(content['slug'])} kit.")
     ready = ready_dir(sector, content["slug"])
     print(f"Ready to send: {ready}/issue_ar.md and issue_en.md")
-    open_ready(ready)
+    open_after_export(ready, content["slug"])
     return 0
 
 

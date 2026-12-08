@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import logging
 import mimetypes
+import re
 import sys
 import threading
 import traceback
@@ -157,11 +158,9 @@ def create_app(
     sync_jobs: bool = False,
     photo_client: Any = None,
     finder: Callable[[Path], None] = review.show_in_finder,
-    opener: Callable[[Path], None] | None = None,
 ) -> FastAPI:
     """The app for one sector. llm makes the model client (Ollama by default); the rest is for
-    tests: status_of (link checks when regenerating), sync_jobs, photo_client, finder, opener
-    (what opens ready/<slug>/ after an export; kit.open_ready by default)."""
+    tests: status_of (link checks when regenerating), sync_jobs, photo_client, finder."""
     app = FastAPI(title="News In Simple review", docs_url=None, redoc_url=None, openapi_url=None)
     env = templates()
     jobs = Jobs(sync=sync_jobs)
@@ -242,16 +241,31 @@ def create_app(
         q = "&".join(f"{k}={quote(v)}" for k, v in params if v)
         return RedirectResponse(f"/issues/{slug}{'?' + q if q else ''}", 303)
 
-    def change(slug: str, anchor: str, work: Callable[[Path, dict[str, Any]], str]) -> Response:
-        """Run one change to an issue and go back to its page with the outcome."""
+    def ready_back(
+        slug: str, lang: str, msg: str = "", error: str = "", anchor: str = ""
+    ) -> RedirectResponse:
+        """Back to the Ready to send page, on the same language tab."""
+        params = [("lang", lang if lang in LANGS else "ar"), ("msg", msg), ("error", error),
+                  ("at", anchor)]  # fmt: skip
+        q = "&".join(f"{k}={quote(v)}" for k, v in params if v)
+        return RedirectResponse(f"/issues/{slug}/ready?{q}", 303)
+
+    def change(
+        slug: str,
+        anchor: str,
+        work: Callable[[Path, dict[str, Any]], str],
+        to: Callable[..., RedirectResponse] | None = None,
+    ) -> Response:
+        """Run one change to an issue and go back to its page (or `to`) with the outcome."""
+        go = to or (lambda msg="", error="": back(slug, msg=msg, error=error, anchor=anchor))
         if jobs.running(slug):
-            return back(slug, error="A model step is still running: wait for it.", anchor=anchor)
+            return go(error="A model step is still running: wait for it.")
         with edit_lock:
             out_dir, content = issue(slug)
             try:
-                return back(slug, msg=work(out_dir, content), anchor=anchor)
+                return go(msg=work(out_dir, content))
             except (ReviewError, BuildError, CardError) as e:
-                return back(slug, error=str(e), anchor=anchor)
+                return go(error=str(e))
 
     # ---------- pages ----------
 
@@ -274,6 +288,108 @@ def create_app(
             templates=sector.meme_templates,
             langs=LANGS,
         )
+
+    @app.get("/latest")
+    def latest() -> RedirectResponse:
+        """The newest issue's Ready to send page (the Desktop launcher opens this)."""
+        found = review.issues(sector)
+        if not found:
+            return RedirectResponse("/", 303)
+        return RedirectResponse(f"/issues/{found[0]['slug']}/ready", 303)
+
+    @app.get("/issues/{slug}/ready", response_class=HTMLResponse)
+    def ready_page(
+        slug: str, lang: str = "ar", msg: str = "", error: str = "", at: str = ""
+    ) -> Response:
+        """The issue as the email reads, one language per tab, to copy into Brevo or Gmail."""
+        out_dir, content = issue(slug)
+        if not content.get("kit_exported_at"):
+            return back(slug, error="Export the copy kit first: then Ready to send opens.",
+                        anchor="kit")  # fmt: skip
+        lang = lang if lang in LANGS else "ar"
+        ensure_images(slug, out_dir, content)
+        parts = ready_parts(slug, out_dir, content, lang)
+        return page(
+            "ready.html.j2",
+            **issue_ctx(slug, out_dir, content),
+            p=parts,
+            lang=lang,
+            langs=LANGS,
+            msg=msg,
+            error=error,
+            at=at,
+        )
+
+    def ready_parts(slug: str, out_dir: Path, content: dict[str, Any], lang: str) -> dict[str, Any]:
+        brand = load_brand(sector.pack_dir)
+        prev = kit.previous_issue(sector, slug)
+        ctx = kit.kit_context(content, lang, brand, sector, out_dir, prev[1] if prev else None)
+        v = quote(str(content.get("checked_at") or content.get("generated_at") or ""))
+
+        def image(path: str) -> str:  # ar/card_1.jpg -> the app URL of the draft's image
+            return f"/issues/{slug}/kitview/{path}?v={v}"
+
+        parts = kit.issue_parts(environment(), ctx, image)
+        plain = {k: "" for k in review.SEND_FIELDS}
+        defaults = kit.issue_parts(environment(), {**ctx, **plain})
+        parts["defaults"] = {k: defaults["words"]["footer_why"] if k == "footer" else defaults[k]
+                             for k in review.SEND_FIELDS}  # fmt: skip
+        return parts
+
+    @app.post("/issues/{slug}/ready/save")
+    async def ready_save(slug: str, request: Request) -> Response:
+        """One text edited on the Ready to send page. field: intro_<lang>, s<n>_<lang>_headline,
+        s<n>_<lang>_body, subject_<lang>, preview_<lang>, footer_<lang>, meme_top_<lang> or
+        meme_bottom_<lang>."""
+        form = {k: str(v) for k, v in (await request.form()).items()}
+        field, value, lang = form.get("field", ""), form.get("value", ""), form.get("lang", "ar")
+        anchor = form.get("anchor", "")
+
+        def work(out_dir: Path, content: dict[str, Any]) -> str:
+            story = re.fullmatch(r"s\d_(ar|en)_(headline|body)", field)
+            name, _, field_lang = field.rpartition("_")
+            if story is None and field_lang not in LANGS:
+                raise ReviewError(f"Unknown text {field!r}.")
+            if name in review.SEND_FIELDS:
+                parts = ready_parts(slug, out_dir, content, field_lang)
+                defaults = {field: parts["defaults"][name]}
+                if not review.save_send_texts(out_dir, content, {field: value}, defaults):
+                    return "Nothing changed."
+                if content[field_lang].get(name):
+                    return f"Saved the {name}."
+                return f"The {name} follows the default again."
+            if name in ("meme_top", "meme_bottom"):
+                review.edit_meme_caption(sector, out_dir, content, field_lang, name[5:], value)
+                start_model_checks(slug)
+                return "Saved the meme caption; the meme was redrawn. The model checks run in " \
+                       "the background (see the badge)."  # fmt: skip
+            if story or name == "intro":
+                changed = review.save_texts(sector, out_dir, content, {field: value})
+                if changed:
+                    start_model_checks(slug)
+                    return ("Saved; the code checks ran and the cards were rebuilt. The model "
+                            "checks run in the background (see the badge).")  # fmt: skip
+                return "Nothing changed."
+            raise ReviewError(f"Unknown text {field!r}.")
+
+        return change(slug, anchor, work, lambda msg="", error="": ready_back(
+            slug, lang, msg, error, anchor))  # fmt: skip
+
+    @app.post("/issues/{slug}/ready/sent")
+    def ready_sent(slug: str, day: str = Form(...), lang: str = Form("ar")) -> Response:
+        def work(out_dir: Path, content: dict[str, Any]) -> str:
+            review.mark_sent(sector, out_dir, content, day)
+            return f"Marked as sent on {day}."
+
+        return change(slug, "", work, lambda msg="", error="": ready_back(slug, lang, msg, error))
+
+    @app.post("/issues/{slug}/ready/export")
+    def ready_export(slug: str, lang: str = Form("ar")) -> Response:
+        def work(out_dir: Path, content: dict[str, Any]) -> str:
+            review.export_kit(sector, out_dir, content)
+            return "Copy kit exported again: this page and ready/ show the new texts."
+
+        return change(slug, "", work, lambda msg="", error="": ready_back(slug, lang, msg, error))
 
     @app.get("/issues/{slug}/model-checks", response_class=HTMLResponse)
     def model_checks(slug: str) -> HTMLResponse:
@@ -462,10 +578,15 @@ def create_app(
         def work(out_dir: Path, content: dict[str, Any]) -> str:
             folder = review.export_kit(sector, out_dir, content)
             ready = kit.ready_dir(sector, content["slug"])
-            (opener or kit.open_ready)(ready)
-            return f"Copy kit exported to {folder}; ready to send: {ready}"
+            return f"Copy kit exported to {folder} (a backup in {ready})."
 
-        return change(slug, "kit", work)
+        # After an export the app shows the Ready to send page; an error stays on the issue page.
+        def to(msg: str = "", error: str = "") -> RedirectResponse:
+            if error:
+                return back(slug, error=error, anchor="kit")
+            return ready_back(slug, "ar", msg)
+
+        return change(slug, "kit", work, to)
 
     @app.post("/issues/{slug}/sent")
     def sent(slug: str, day: str = Form(...)) -> Response:

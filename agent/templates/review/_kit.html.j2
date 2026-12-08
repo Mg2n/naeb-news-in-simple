@@ -12,6 +12,8 @@
   {% endif %}
   {% if kit_files %}
   <p class="muted">Exported {{ c.kit_exported_at }} to <code>{{ kit_path }}</code></p>
+  <p><a class="button primary" href="/issues/{{ slug }}/ready">Ready to send →</a>
+    <span class="muted">the email to copy into Brevo or Gmail, Arabic and English tabs</span></p>
   <div class="kit-links">
     <a href="/issues/{{ slug }}/kit/email_ar.html" target="_blank" hx-boost="false">email_ar.html</a>
     <a href="/issues/{{ slug }}/kit/email_en.html" target="_blank" hx-boost="false">email_en.html</a>

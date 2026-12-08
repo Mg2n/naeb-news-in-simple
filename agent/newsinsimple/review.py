@@ -616,6 +616,62 @@ def custom_meme(
     _meme_saved(sector, out_dir, content, f"wrote a custom meme caption on {template}")
 
 
+def edit_meme_caption(
+    sector: Sector, out_dir: Path, content: dict[str, Any], lang: str, line: str, text: str
+) -> None:
+    """One meme caption line (line top or bottom) edited on the Ready to send page: the
+    captions become custom ones on the same template, the other lines kept."""
+    if lang not in LANGS or line not in ("top", "bottom"):
+        raise ReviewError(f"Unknown meme caption {line}_{lang}.")
+    texts = {f"{k}_{lg}": content[lg]["meme"].get(f"{k}_text", "") for k in ("top", "bottom")
+             for lg in LANGS}  # fmt: skip
+    if " ".join(text.split()) == texts[f"{line}_{lang}"]:
+        return
+    texts[f"{line}_{lang}"] = text
+    custom_meme(sector, out_dir, content, content[lang]["meme"]["template"], texts)
+
+
+# The Ready to send page's own texts: empty means the default the kit computes.
+SEND_FIELDS = ("subject", "preview", "footer")
+
+
+def save_send_texts(
+    out_dir: Path,
+    content: dict[str, Any],
+    form: dict[str, str],
+    defaults: dict[str, str] | None = None,
+) -> bool:
+    """Save subject_<lang>, preview_<lang> and footer_<lang> (content[<lang>][<field>]). A value
+    left empty or equal to its default (`defaults`, by the same keys) goes back to the default.
+    These texts carry no facts of their own, so no check runs again. True when one changed."""
+    _not_sent(content)
+    lines = []
+    for lang in LANGS:
+        for name in SEND_FIELDS:
+            key = f"{name}_{lang}"
+            if key not in form:
+                continue
+            new = " ".join(form[key].split())
+            if defaults and new == defaults.get(key):
+                new = ""
+            old = content[lang].get(name) or ""
+            if new == old:
+                continue
+            if new:
+                content[lang][name] = new
+            else:
+                content[lang].pop(name, None)
+            lines.append(f"edited the {name} ({lang}): {old or '(default)'!r} -> "
+                         f"{new or '(default)'!r}")  # fmt: skip
+    if not lines:
+        return False
+    _touched(out_dir, content)
+    save_content(out_dir, content)
+    for line in lines:
+        log(out_dir, line)
+    return True
+
+
 def _caption(c: dict[str, str]) -> dict[str, str]:
     return {"top_text": c.get("top_text", ""), "bottom_text": c.get("bottom_text", "")}
 

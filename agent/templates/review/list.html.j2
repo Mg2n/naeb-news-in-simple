@@ -15,7 +15,7 @@
     <td><span class="badge s-{{ i.status }}">{{ status_label[i.status] }}</span>
       {% if i.sent_at %}<span class="muted">{{ i.sent_at }}</span>{% endif %}</td>
     <td>{% if i.open %}<span class="bad">{{ i.open }}</span>{% else %}<span class="good">0</span>{% endif %}</td>
-    <td>{{ i.headline }}</td>
+    <td>{{ i.headline }}{% if i.kit_exported_at %} · <a href="/issues/{{ i.slug }}/ready">Ready to send</a>{% endif %}</td>
   </tr>
   {% endfor %}
   </tbody>

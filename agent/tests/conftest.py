@@ -26,4 +26,7 @@ def ready_opened(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
 
     opened: list[Path] = []
     monkeypatch.setattr(kit, "open_ready", lambda folder, run=None: opened.append(folder))
+    monkeypatch.setattr(
+        kit, "open_after_export", lambda folder, slug, run=None: opened.append(folder)
+    )
     return opened
