@@ -406,8 +406,10 @@ def create_app(
         def work(out_dir: Path, content: dict[str, Any]) -> str:
             if form.get("option", "") != "":
                 review.pick_meme(sector, out_dir, content, int(form["option"]))
+                start_model_checks(slug)
                 return f"Meme option {int(form['option']) + 1} picked; the meme was redrawn."
             review.custom_meme(sector, out_dir, content, form.get("template", ""), form)
+            start_model_checks(slug)
             return "Your meme captions were saved; the meme was redrawn."
 
         return change(slug, "meme", work)

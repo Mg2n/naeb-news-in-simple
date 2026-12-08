@@ -50,6 +50,7 @@ class FakeLLM:
 def reply(**kw: Any) -> str:
     base = {
         "country": "SA",
+        "new_this_week": True,
         "gulf_relevance": 3,
         "impact": 3,
         "novelty": 3,
@@ -146,8 +147,8 @@ def test_ask_json_strips_code_fences_and_think_tags() -> None:
 
 def test_score_schema_requires_all_fields() -> None:
     assert set(SCORE_SCHEMA["required"]) == {
-        "country", "gulf_relevance", "impact", "novelty", "simplicity", "is_ad", "is_minor",
-        "topic_type", "reason",
+        "country", "new_this_week", "gulf_relevance", "impact", "novelty", "simplicity",
+        "is_ad", "is_minor", "topic_type", "reason",
     }  # fmt: skip
     assert next(iter(SCORE_SCHEMA["properties"])) == "country"  # decided before gulf_relevance
 
@@ -308,12 +309,13 @@ def test_rank_prompt_is_filled_from_the_sector(cars: Sector) -> None:
     assert "{{sector" not in tpl and "{{countries" not in tpl and "{{impact" not in tpl
     assert "{{title}}" in tpl  # left for each story
     values = {"source": "s", "region": "r", "published": "d", "title": "t", "summary": "x"}
-    render(tpl, **values, lead="y")
+    render(tpl, **values, lead="y", window="1 to 8 December 2026")
 
 
 RUNTIME_PLACEHOLDERS = {
-    *("source", "region", "published", "title", "summary", "lead"),  # rank.txt
-    *("max_picks", "headlines"),  # triage.txt
+    *("source", "region", "published", "title", "summary", "lead", "window"),  # rank.txt
+    *("max_picks", "headlines"),  # triage.txt (and window)
+    *("published", "published_at"),  # already_published.txt (and title, lead)
     *("a", "b"),  # same_story.txt
     "text",  # country_check.txt
 }
@@ -323,7 +325,9 @@ def test_shared_prompts_have_no_unfilled_sector_placeholders(
     cars: Sector, gardening: Sector
 ) -> None:
     for sector in (cars, gardening):
-        for name in ("rank.txt", "triage.txt", "same_story.txt", "country_check.txt"):
+        names = ("rank.txt", "triage.txt", "same_story.txt", "country_check.txt",
+                 "already_published.txt")  # fmt: skip
+        for name in names:
             left = set(re.findall(r"\{\{(\w+)\}\}", load_prompt(name, sector)))
             assert left <= RUNTIME_PLACEHOLDERS, (sector.id, name, left)
 

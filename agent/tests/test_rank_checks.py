@@ -81,7 +81,8 @@ def test_fetch_leads_downloads_once_and_caches(
         calls.append(url)
         if url.endswith("/2"):
             return FullText(url, None)  # failed
-        return FullText(url + "?real", "BMW recalls 720,796 vehicles in the United States.\nMore.")
+        text = "BMW recalls 720,796 vehicles in the United States.\nMore."
+        return FullText(url + "?real", text, "2026-12-01", fetched=True)
 
     monkeypatch.setattr(rank, "_download", fake)
     out = fetch_leads(conn, [art(1), art(2)])
@@ -92,6 +93,7 @@ def test_fetch_leads_downloads_once_and_caches(
     ).fetchone()
     assert row["lead"].startswith("BMW recalls") and row["text_source"] == "full"
     assert row["canonical_url"] == "https://x/1?real"
+    assert out[0].page_date == "2026-12-01" and out[1].page_date is None
 
     calls.clear()
     again = fetch_leads(conn, [art(1), art(2)])
@@ -107,8 +109,9 @@ def test_prompt_shows_the_lead_or_says_it_is_missing(cars: Sector) -> None:
 
 def test_scores_record_whether_the_lead_was_used(cars: Sector) -> None:
     reply = json.dumps({
-        "country": "US", "gulf_relevance": 5, "impact": 5, "novelty": 5, "simplicity": 4,
-        "is_ad": False, "is_minor": False, "topic_type": "recall", "reason": "US recall",
+        "country": "US", "new_this_week": True, "gulf_relevance": 5, "impact": 5, "novelty": 5,
+        "simplicity": 4, "is_ad": False, "is_minor": False, "topic_type": "recall",
+        "reason": "US recall",
     })  # fmt: skip
 
     class LLM:

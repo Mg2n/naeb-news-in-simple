@@ -33,7 +33,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from difflib import SequenceMatcher
 from typing import Any, Literal
@@ -46,6 +46,7 @@ from newsinsimple.sources import make_client
 from newsinsimple.topic import fold_arabic
 
 MAX_AGE = timedelta(days=7)
+MAX_EVENT_AGE_DAYS = 60  # a body may not date its event to a month older than this
 MAX_BODY_WORDS = 60
 MAX_HEADLINE_WORDS = 8
 MAX_INTRO_WORDS = 25
@@ -833,7 +834,7 @@ CROSSLANG_SCHEMA: dict[str, Any] = {
                 "properties": {
                     "aspect": {
                         "type": "string",
-                        "enum": ["numbers", "and_or", "who", "where", "when", "other"],
+                        "enum": ["numbers", "change", "and_or", "who", "where", "when", "other"],
                     },
                     "ar": {"type": "string"},
                     "en": {"type": "string"},
@@ -966,8 +967,10 @@ def intro_check(
     crosslang_template: str,
     stories: Sequence[StoryDraft],
     intros: Mapping[str, str],
+    memes: Mapping[str, str] | None = None,
 ) -> IntroCheck:
-    """Factcheck each intro against the final story texts, and compare the two intros."""
+    """Factcheck each intro against the final story texts, and compare the two intros and the
+    two meme captions (`memes`, by language; a joke is compared, not factchecked)."""
     facts = stories_text(stories)
     written = {lang: Written("", intros.get(lang, ""), "") for lang in ("ar", "en")}
     claims: dict[str, list[Claim] | None] = {}
@@ -976,9 +979,12 @@ def intro_check(
             claims[lang] = factcheck(llm, factcheck_template, w, INTRO_SOURCE_TITLE, facts)
         except (InvalidReply, httpx.HTTPError):
             claims[lang] = None
+    compared = {
+        lang: Written((memes or {}).get(lang, ""), intros.get(lang, ""), "") for lang in written
+    }
     try:
         mismatches: list[Mismatch] | None = crosslang(
-            llm, crosslang_template, written["ar"], written["en"], INTRO_SOURCE_TITLE, facts
+            llm, crosslang_template, compared["ar"], compared["en"], INTRO_SOURCE_TITLE, facts
         )
     except (InvalidReply, httpx.HTTPError):
         mismatches = None
@@ -1064,6 +1070,84 @@ def check_links(
             rep.add("fail", "link", f"{got}: {s.source_url}", s.position)
         if urlparse(r.final_url).netloc == "news.google.com":
             rep.add("warn", "link", "link is a Google News page, not the outlet", s.position)
+
+
+_MONTHS_AR = {
+    "يناير": 1,
+    "فبراير": 2,
+    "مارس": 3,
+    "ابريل": 4,
+    "مايو": 5,
+    "يونيو": 6,
+    "يونيه": 6,
+    "يوليو": 7,
+    "يوليه": 7,
+    "اغسطس": 8,
+    "سبتمبر": 9,
+    "اكتوبر": 10,
+    "نوفمبر": 11,
+    "ديسمبر": 12,
+    "كانون الثاني": 1,
+    "شباط": 2,
+    "اذار": 3,
+    "نيسان": 4,
+    "ايار": 5,
+    "حزيران": 6,
+    "تموز": 7,
+    "اب": 8,
+    "ايلول": 9,
+    "تشرين الاول": 10,
+    "تشرين الثاني": 11,
+    "كانون الاول": 12,
+}  # fmt: skip  (folded: أ إ آ -> ا, ة -> ه)
+_MONTHS_EN = {
+    m.lower(): i
+    for i, names in enumerate(
+        [("January", "Jan"), ("February", "Feb"), ("March", "Mar"), ("April", "Apr"), ("May",),
+         ("June", "Jun"), ("July", "Jul"), ("August", "Aug"), ("September", "Sep", "Sept"),
+         ("October", "Oct"), ("November", "Nov"), ("December", "Dec")], 1)
+    for m in names
+}  # fmt: skip
+_MONTH_YEAR = re.compile(
+    r"(?<![^\W\d_])(?:[وبل]|ف)?("
+    + "|".join(sorted([*_MONTHS_AR, *_MONTHS_EN], key=len, reverse=True))
+    + r")\.?(?:\s*[,،])?\s+(?:(?:من\s+)?(?:عام|سنه)\s+)?((?:19|20)\d{2})(?!\d)",
+    re.IGNORECASE,
+)
+
+
+def old_event_dates(text: str, now: datetime) -> list[str]:
+    """Month-and-year dates in `text` ("يوليو 2020", "July 2020") whose month ended more than
+    MAX_EVENT_AGE_DAYS days before `now`, as written."""
+    folded = to_western_digits(fold_arabic(text))
+    out = []
+    for m in _MONTH_YEAR.finditer(folded):
+        name = m.group(1).lower()
+        month = _MONTHS_AR.get(name) or _MONTHS_EN[name]
+        year = int(m.group(2))
+        last_day = date(year + month // 12, month % 12 + 1, 1) - timedelta(days=1)
+        if (now.date() - last_day).days > MAX_EVENT_AGE_DAYS:
+            out.append(f"{m.group(1)} {year}")
+    return out
+
+
+def check_event_dates(stories: Sequence[StoryDraft], now: datetime, rep: CheckReport) -> None:
+    """A story whose text dates its event to a month and year long past (an old article the
+    feed dated this week) fails."""
+    rep.ran.append("event date")
+    for s in stories:
+        for lang in ("ar", "en"):
+            w = s.written(lang)
+            old = old_event_dates(f"{w.headline}\n{w.body}", now)
+            if old:
+                rep.add(
+                    "fail",
+                    "event date",
+                    f"dates the event to {', '.join(old)}, more than {MAX_EVENT_AGE_DAYS} days "
+                    "before this issue: is the article old news re-published?",
+                    s.position,
+                    lang,
+                )
 
 
 def check_intro_length(extras: Mapping[str, Mapping[str, str]] | None, rep: CheckReport) -> None:
@@ -1350,6 +1434,7 @@ def run_checks(
     check_complete(stories, rep)
     check_sources(stories, rep)
     check_dates(stories, now, rep)
+    check_event_dates(stories, now, rep)
     check_links(stories, status_of, rep)
     check_lengths(stories, rep)
     check_intro_length(extras, rep)

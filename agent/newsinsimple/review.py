@@ -229,10 +229,10 @@ def _model_findings(
     sector: Sector,
     stories: list[StoryDraft],
     llm: LLM,
-    intro: tuple[list[StoryDraft], dict[str, str]] | None = None,
+    intro: tuple[list[StoryDraft], dict[str, str], dict[str, str]] | None = None,
 ) -> list[Finding]:
     """Factcheck and Arabic-English comparison for the given stories, by the model; with
-    `intro` (every story, and the intros by language) also the intro's."""
+    `intro` (every story, the intros and the meme captions by language) also the intro's."""
     rep = CheckReport()
     fc_tpl = load_prompt("factcheck.txt", sector)
     cl_tpl = load_prompt("crosslang.txt", sector)
@@ -255,7 +255,7 @@ def _model_findings(
             errors.append(f"{e.__class__.__name__}: {e}")
     asked = 3 * len(stories)
     if intro is not None:
-        result = intro_check(llm, fc_tpl, cl_tpl, intro[0], intro[1])
+        result = intro_check(llm, fc_tpl, cl_tpl, intro[0], intro[1], intro[2])
         answers = [*result.claims.values(), result.mismatches]
         asked += len(answers)
         errors += ["no valid reply for the intro" for a in answers if a is None]
@@ -370,16 +370,22 @@ def _story_texts(content: dict[str, Any], n: int) -> list[str]:
     """The texts a part's model checks read: a story's, or for the intro every text."""
     if n == INTRO:
         stories = range(1, len(content["en"]["stories"]) + 1)
-        return [content[lang]["intro"] for lang in LANGS] + [
-            t for k in stories for t in _story_texts(content, k)
-        ]
+        return [
+            t for lang in LANGS for t in (content[lang]["intro"], _meme_line(content, lang))
+        ] + [t for k in stories for t in _story_texts(content, k)]
     return [content[lang]["stories"][n - 1][f] for lang in LANGS for f in ("headline", "body")]
+
+
+def _meme_line(content: dict[str, Any], lang: str) -> str:
+    m = content[lang].get("meme") or {}
+    return f"{m.get('top_text', '')} / {m.get('bottom_text', '')}"
 
 
 def _intro_input(
     content: dict[str, Any], stories: list[StoryDraft]
-) -> tuple[list[StoryDraft], dict[str, str]]:
-    return stories, {lang: content[lang]["intro"] for lang in LANGS}
+) -> tuple[list[StoryDraft], dict[str, str], dict[str, str]]:
+    intros = {lang: content[lang]["intro"] for lang in LANGS}
+    return stories, intros, {lang: _meme_line(content, lang) for lang in LANGS}
 
 
 def run_model_checks(
@@ -619,7 +625,9 @@ def _meme_saved(sector: Sector, out_dir: Path, content: dict[str, Any], line: st
     save_content(out_dir, content)
     _save_db(sector, content)
     log(out_dir, line)
-    recheck(sector, out_dir, content, set(), None)  # the meme check is a code check
+    # The code checks now; the intro's model checks (they compare the two captions) are queued.
+    queue_model_checks(content, {INTRO})
+    recheck(sector, out_dir, content, set(), None)
     rebuild_images(sector, out_dir, content)
 
 

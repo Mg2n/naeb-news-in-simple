@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     text           TEXT,
     text_source    TEXT CHECK (text_source IN ('full', 'summary')),
     lead           TEXT,
+    page_date      TEXT,  -- publish date found on the article page; '' when none was found
     published_at   TEXT,
     lang           TEXT CHECK (lang IN ('ar', 'en')),
     publisher      TEXT,
@@ -148,7 +149,7 @@ def init_db(conn: sqlite3.Connection) -> None:
 
 
 # Columns added after a table was first created: (table, column, type).
-ADDED_COLUMNS = (("articles", "lead", "TEXT"),)
+ADDED_COLUMNS = (("articles", "lead", "TEXT"), ("articles", "page_date", "TEXT"))
 
 
 def _add_columns(conn: sqlite3.Connection) -> None:

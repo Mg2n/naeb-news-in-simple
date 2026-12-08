@@ -1,0 +1,17 @@
+You check whether a news story was already covered by "{{newsletter_name_en}}", a weekly newsletter about {{topic}}, in one of its earlier issues.
+
+Stories in earlier issues (numbered):
+{{published}}
+
+New story:
+Title: {{title}}
+Published: {{published_at}}
+Opening paragraphs: {{lead}}
+
+Fill the fields in this order.
+
+same_as: the number of the earlier story that reports the same news event, or 0 if none does. The same event means the same recall, decision, price change, launch, deal or rule. Two different stories about the same brand, company or topic are NOT the same event: a new recall by the same brand is a different event.
+new_development: only when same_as is not 0. True if the new story reports something that happened after the earlier story: a new number, a new decision, a date that has now taken effect, a next step or an outcome. False if it tells the same news again, even in other words or from another outlet.
+whats_new: only when new_development is true: one short line in English saying what is new. Otherwise "".
+
+Reply with JSON only: {"same_as": 0, "new_development": false, "whats_new": ""}

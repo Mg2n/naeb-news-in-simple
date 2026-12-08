@@ -508,6 +508,15 @@ def test_an_intro_edit_queues_only_the_intro_checks(cars: Sector, draft: Path) -
     assert left == ["old story 1"]  # the intro's old finding went, story 1 kept its own
 
 
+def test_a_new_meme_queues_the_intro_comparison(cars: Sector, draft: Path) -> None:
+    content = review.load_content(draft)
+    review.pick_meme(cars, draft, content, 1)
+    assert review.model_pending(review.load_content(draft)) == [review.INTRO]
+    llm = LLM()
+    assert review.run_model_checks(cars, draft, llm).startswith("Model checks done for the intro")
+    assert llm.calls == 3
+
+
 def test_a_story_edited_during_its_model_check_is_checked_again(cars: Sector, draft: Path) -> None:
     review.save_texts(cars, draft, review.load_content(draft), {"s2_en_headline": "First edit"})
 

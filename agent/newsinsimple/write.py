@@ -1199,6 +1199,10 @@ def write_issue(
                 prompts.crosslang,
                 stories,
                 {"ar": im.intro_ar, "en": im.intro_en},
+                {
+                    lang: f"{m['top_text']} / {m['bottom_text']}"
+                    for lang, m in (("ar", im.meme_ar), ("en", im.meme_en))
+                },
             )
         timer.lap("intro + meme")
 

@@ -9,15 +9,21 @@ Steps:
 1. Drop candidates that fail the sector's keyword filter.
 2. Triage: read headlines in batches and mark which deserve a closer look.
 3. Fetch the opening paragraphs of each shortlisted story (cached in articles.lead), so the
-   model sees where a story happens, not only the headline.
-4. Score each shortlisted story (prompts/rank.txt). A story about a country outside the
+   model sees where a story happens, not only the headline, and the publish date on its page
+   (articles.page_date). A story whose page date is before this week's window, or more than
+   PAGE_DATE_GAP days from its feed date (an old story re-published), is rejected unscored.
+4. Score each shortlisted story (prompts/rank.txt). The model first answers whether something
+   new happened in the last 7 days; a guide, explainer or unchanged rule ("evergreen") gets
+   novelty 1 and cannot be picked. A story about a country outside the
    sector's countries_in_scope gets gulf_relevance 2 at most.
    Each story also gets a topic_type from the sector's topic_types, and a story in the
    sector's primary_country gets +1 gulf_relevance (max 5).
 5. Pick the top 3 (at most 1 per topic_type, "other" excepted), then check each pick's
    country against its full text (prompts/country_check.txt); a pick that turns out to be
    about a country outside the scope is re-scored with the cap and the next story takes its
-   place.
+   place. Each would-be pick is also compared with the stories of the last PUBLISHED_ISSUES
+   issues (prompts/already_published.txt): a repeat is skipped unless it reports a new
+   development, which is noted in its reason.
 
 Words, weights and the countries in scope come from the sector pack
 (agent/sectors/<id>/sector.yaml). articles.scores_json holds only this run's scores; every
@@ -36,7 +42,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, fields, replace
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -47,7 +53,7 @@ import httpx
 
 from newsinsimple.config import load_settings
 from newsinsimple.db import connect
-from newsinsimple.fetch import week_window
+from newsinsimple.fetch import Window, week_window
 from newsinsimple.fulltext import FullText, download
 from newsinsimple.ollama import (
     LLM,
@@ -86,18 +92,30 @@ SUMMARY_CHARS = 600
 LEAD_CHARS = 600  # opening paragraphs given to the scoring prompt
 CHECK_CHARS = 2500  # full text given to the country check of each pick
 NO_LEAD = "(could not be fetched: judge from the title and summary only)"
+PAGE_DATE_GAP = 7  # days a page's publish date may be off the feed's date
+PUBLISHED_ISSUES = 8  # earlier issues whose stories a pick must not repeat
+EVERGREEN = "evergreen (nothing new in the last 7 days)"
 
 SCORE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "country": {"type": "string"},  # first, so the model decides it before gulf_relevance
+        "new_this_week": {"type": "boolean"},  # before novelty: did something new happen?
         **{k: {"type": "integer", "minimum": 1, "maximum": 5} for k in SCORE_KEYS},
         "is_ad": {"type": "boolean"},
         "is_minor": {"type": "boolean"},
         "topic_type": {"type": "string"},
         "reason": {"type": "string"},
     },
-    "required": ["country", *SCORE_KEYS, "is_ad", "is_minor", "topic_type", "reason"],
+    "required": [
+        "country",
+        "new_this_week",
+        *SCORE_KEYS,
+        "is_ad",
+        "is_minor",
+        "topic_type",
+        "reason",
+    ],
 }
 
 
@@ -137,6 +155,15 @@ SAME_SCHEMA: dict[str, Any] = {
     "properties": {"same": {"type": "boolean"}},
     "required": ["same"],
 }
+REPEAT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "same_as": {"type": "integer", "minimum": 0},
+        "new_development": {"type": "boolean"},
+        "whats_new": {"type": "string"},
+    },
+    "required": ["same_as", "new_development", "whats_new"],
+}
 
 
 @dataclass(frozen=True)
@@ -151,6 +178,7 @@ class Scores:
     country: str = GLOBAL
     topic_type: str = OTHER_TOPIC
     lead_used: bool = False  # False: scored from the headline and summary only
+    new_this_week: bool = True  # False: a guide, explainer or unchanged rule (evergreen)
     weights: Mapping[str, int] = field(default=DEFAULT_WEIGHTS, compare=False, repr=False)
 
     @property
@@ -164,6 +192,8 @@ class Scores:
             return "ad"
         if self.is_minor:
             return "minor update"
+        if not self.new_this_week:
+            return EVERGREEN
         return None
 
     @property
@@ -186,6 +216,7 @@ class Article:
     published_at: str
     feed_url: str = ""
     lead: str | None = None  # opening paragraphs; None when they could not be fetched
+    page_date: str | None = None  # publish date on the article page; None or "" if unknown
 
 
 def outlet_label(a: Article, outlets: Mapping[str, str] | None = None) -> str:
@@ -252,10 +283,12 @@ def parse_scores(data: dict[str, Any], topic_types: Sequence[str] | None = None)
         if not 1 <= v <= 5:
             raise InvalidReply(f"{k} out of range 1-5: {v}")
         values[k] = int(v)
-    for k in ("is_ad", "is_minor"):
+    for k in ("is_ad", "is_minor", "new_this_week"):
         if not isinstance(data[k], bool):
             raise InvalidReply(f"{k} is not true/false: {data[k]!r}")
         values[k] = data[k]
+    if not values["new_this_week"]:
+        values["novelty"] = 1  # nothing new happened: old news, whatever the model said
     reason = " ".join(str(data["reason"]).split())
     if not reason:
         raise InvalidReply("reason is empty")
@@ -263,9 +296,20 @@ def parse_scores(data: dict[str, Any], topic_types: Sequence[str] | None = None)
     return Scores(**values, topic_type=topic_type, reason=reason)
 
 
-def score_prompt(template: str, a: Article, outlets: Mapping[str, str] | None = None) -> str:
+def window_text(start: datetime, end: datetime) -> str:
+    """The week the scoring prompt asks about, e.g. "1 December 2026 to 8 December 2026"."""
+    return f"{start.day} {start:%B %Y} to {end.day} {end:%B %Y}"
+
+
+def score_prompt(
+    template: str,
+    a: Article,
+    outlets: Mapping[str, str] | None = None,
+    window: str = "the last 7 days",
+) -> str:
     return render(
         template,
+        window=window,
         source=a.publisher if a.publisher != a.source else a.source,
         region=outlet_label(a, outlets),
         published=a.published_at[:10],
@@ -308,10 +352,11 @@ def score_article(
     a: Article,
     sector: Sector,
     outlets: Mapping[str, str] | None = None,
+    window: str = "the last 7 days",
 ) -> Scores:
     s = ask_json(
         llm,
-        score_prompt(template, a, outlets),
+        score_prompt(template, a, outlets, window),
         score_schema(sector.topic_types),
         lambda d: parse_scores(d, sector.topic_types),
     )
@@ -343,30 +388,39 @@ def _download(url: str, data_dir: Path | None = None) -> FullText:
 
 
 def fetch_leads(conn: sqlite3.Connection, articles: Sequence[Article]) -> list[Article]:
-    """Add the opening paragraphs to each article. Cached in articles.lead (and the full text
-    in articles.text); only missing ones are downloaded, in parallel."""
+    """Add the opening paragraphs and the page's publish date to each article. Cached in
+    articles.lead (the full text in articles.text) and articles.page_date ("" when the page
+    has none); only missing ones are downloaded, in parallel."""
     rows = {
         r["id"]: r
         for r in conn.execute(
-            f"SELECT id, lead, text, text_source FROM articles WHERE id IN "
+            f"SELECT id, lead, text, text_source, page_date FROM articles WHERE id IN "
             f"({','.join('?' * len(articles))})",
             [a.id for a in articles],
         )
     }
     leads: dict[int, str | None] = {}
-    missing: list[Article] = []
+    dates: dict[int, str | None] = {}
+    need_lead: set[int] = set()
     for a in articles:
         row = rows.get(a.id)
+        dates[a.id] = row["page_date"] if row else None
         if row and row["lead"]:
             leads[a.id] = row["lead"]
         elif row and row["text_source"] == "full" and row["text"]:
             leads[a.id] = lead_from_text(row["text"])
         else:
-            missing.append(a)
+            need_lead.add(a.id)
+    missing = [a for a in articles if a.id in need_lead or dates[a.id] is None]
     with ThreadPoolExecutor(max_workers=8) as pool:
         folder = data_dir_of(conn)
         downloaded = list(pool.map(lambda a: _download(a.url, folder), missing))
     for a, ft in zip(missing, downloaded, strict=True):
+        if ft.fetched:
+            dates[a.id] = ft.page_date or ""
+            conn.execute("UPDATE articles SET page_date = ? WHERE id = ?", (dates[a.id], a.id))
+        if a.id not in need_lead:
+            continue
         if ft.text:
             leads[a.id] = lead_from_text(ft.text)
             conn.execute(
@@ -382,16 +436,51 @@ def fetch_leads(conn: sqlite3.Connection, articles: Sequence[Article]) -> list[A
     conn.commit()
     failed = [a for a in articles if not leads[a.id]]
     log.info(
-        "Opening paragraphs: %d of %d (%d cached, %d downloaded, %d failed)",
+        "Opening paragraphs: %d of %d (%d cached, %d downloaded, %d failed); page dates %d",
         len(articles) - len(failed),
         len(articles),
-        len(articles) - len(missing),
-        len(missing) - sum(1 for a in missing if not leads[a.id]),
+        len(articles) - len(need_lead),
+        len(need_lead) - sum(1 for a in articles if a.id in need_lead and not leads[a.id]),
         len(failed),
+        sum(1 for a in articles if dates[a.id]),
     )
     for a in failed:
         log.info("FLAG no opening paragraphs, scoring from the headline: %s", a.title)
-    return [replace(a, lead=leads[a.id]) for a in articles]
+    return [replace(a, lead=leads[a.id], page_date=dates[a.id]) for a in articles]
+
+
+def stale_reason(a: Article, window_start: date) -> str | None:
+    """Why an article is old news re-dated by its feed, or None. Judged by the publish date
+    on its page: before this week's window, or more than PAGE_DATE_GAP days off the feed date.
+    No page date: not judged (the write step's event-date check still runs)."""
+    if not a.page_date:
+        return None
+    try:
+        page = date.fromisoformat(a.page_date[:10])
+        feed = date.fromisoformat(a.published_at[:10])
+    except ValueError:
+        return None
+    if page < window_start:
+        return f"page date {page} is before this week's window (from {window_start})"
+    if abs((feed - page).days) > PAGE_DATE_GAP:
+        return f"page date {page} is more than {PAGE_DATE_GAP} days from the feed date {feed}"
+    return None
+
+
+def drop_stale(
+    conn: sqlite3.Connection, articles: Sequence[Article], window_start: date
+) -> list[Article]:
+    """Reject (status skipped, logged) the articles stale_reason finds; return the others."""
+    kept = []
+    for a in articles:
+        why = stale_reason(a, window_start)
+        if why is None:
+            kept.append(a)
+            continue
+        log.warning("REJECTED old story re-dated by its feed (%s): %s", why, a.title)
+        conn.execute("UPDATE articles SET status = 'skipped' WHERE id = ?", (a.id,))
+    conn.commit()
+    return kept
 
 
 def full_text(conn: sqlite3.Connection, a: Article) -> str | None:
@@ -494,6 +583,7 @@ def triage(
     template: str,
     articles: Sequence[Article],
     outlets: Mapping[str, str] | None = None,
+    window: str = "the last 7 days",
 ) -> dict[int, int]:
     """Importance for every headline in a batch the model answered (article id -> 1-5, or 0
     when not picked). Headlines of a batch that failed are left out, so they are not cached."""
@@ -504,7 +594,9 @@ def triage(
             f"[{i}] ({a.publisher}, {outlet_label(a, outlets)}) {a.title}"
             for i, a in enumerate(batch, 1)
         ]
-        prompt = render(template, max_picks=TRIAGE_MAX_PICKS, headlines="\n".join(lines))
+        prompt = render(
+            template, max_picks=TRIAGE_MAX_PICKS, headlines="\n".join(lines), window=window
+        )
         ids = set(range(1, len(batch) + 1))
         try:
             picks = ask_json(llm, prompt, TRIAGE_SCHEMA, lambda d, ids=ids: parse_triage(d, ids))
@@ -547,9 +639,11 @@ def pick_top(
     same_story: Callable[[Article, Article], bool] = lambda a, b: False,
     n: int = TOP_N,
     max_outside_gulf: int = MAX_OUTSIDE_GULF,
+    repeat: Callable[[Article], str | None] = lambda a: None,
 ) -> list[Ranked]:
     """Best `n` non-rejected stories: at most `max_outside_gulf` non-Gulf, at most 1 per
-    topic_type ("other" excepted, so an issue never has two recalls), no repeated event."""
+    topic_type ("other" excepted, so an issue never has two recalls), no repeated event, and
+    nothing `repeat` says an earlier issue already published (asked last: it calls the model)."""
     picks: list[Ranked] = []
     outside = 0
     for r in sorted(ranked, key=sort_key, reverse=True):
@@ -563,6 +657,10 @@ def pick_top(
             continue
         if any(same_story(r.article, p.article) for p in picks):
             log.info("Skipped (same event as a pick): %s", r.article.title)
+            continue
+        published = repeat(r.article)
+        if published:
+            log.warning("Skipped (already published: %s): %s", published, r.article.title)
             continue
         picks.append(r)
         outside += not r.scores.is_gulf
@@ -587,6 +685,111 @@ def make_same_story(llm: LLM, template: str) -> Callable[[Article, Article], boo
     return same
 
 
+# ---------- stories already published ----------
+
+
+@dataclass(frozen=True)
+class Published:
+    """A story of an earlier issue."""
+
+    slug: str
+    number: int
+    position: int
+    article_id: int | None
+    url: str
+    headline: str
+    body: str
+
+    @property
+    def label(self) -> str:
+        return f"issue {self.number} ({self.slug}) story {self.position}: {self.headline}"
+
+
+def load_published(
+    conn: sqlite3.Connection, week: str, issues: int = PUBLISHED_ISSUES
+) -> list[Published]:
+    """The stories of the last `issues` issues before `week`, newest first."""
+    rows = conn.execute(
+        """SELECT i.slug, i.number, s.position, s.article_id, COALESCE(s.source_url, '') AS url,
+                  COALESCE(s.headline_en, s.headline_ar, '') AS headline,
+                  COALESCE(s.body_en, s.body_ar, '') AS body
+           FROM stories s JOIN issues i ON i.id = s.issue_id
+           WHERE i.slug IN (SELECT slug FROM issues WHERE slug < ? ORDER BY slug DESC LIMIT ?)
+           ORDER BY i.slug DESC, s.position""",
+        (week, issues),
+    ).fetchall()
+    return [Published(**dict(r)) for r in rows]
+
+
+@dataclass(frozen=True)
+class Repeat:
+    """The model's answer: which earlier story it repeats (None: none), and what is new."""
+
+    of: Published | None
+    new_development: bool
+    whats_new: str
+
+
+def parse_repeat(data: dict[str, Any], published: Sequence[Published]) -> Repeat:
+    n = data["same_as"]
+    if isinstance(n, bool) or not isinstance(n, int):
+        raise InvalidReply(f"same_as is not a number: {n!r}")
+    of = published[n - 1] if 1 <= n <= len(published) else None
+    new = data["new_development"] is True and of is not None
+    return Repeat(of, new, " ".join(str(data.get("whats_new") or "").split()) if new else "")
+
+
+def published_list(published: Sequence[Published]) -> str:
+    return "\n".join(
+        f"[{i}] {p.slug}: {p.headline}. {' '.join(p.body.split()[:40])}"
+        for i, p in enumerate(published, 1)
+    )
+
+
+class RepeatCheck:
+    """Is a candidate already published? Called by pick_top for each would-be pick: the same
+    article or link is a repeat outright; otherwise the model compares it with every earlier
+    story at once. A repeat that reports a new development is kept, and `notes` says what is
+    new (article id -> line). Answers are kept for the run (picking runs again after a swap)."""
+
+    def __init__(self, llm: LLM, template: str, published: Sequence[Published]) -> None:
+        self.llm, self.template, self.published = llm, template, list(published)
+        self.answers: dict[int, str | None] = {}
+        self.notes: dict[int, str] = {}
+
+    def __call__(self, a: Article) -> str | None:
+        if a.id not in self.answers:
+            self.answers[a.id] = self._check(a)
+        return self.answers[a.id]
+
+    def _check(self, a: Article) -> str | None:
+        for p in self.published:
+            if (p.article_id and p.article_id == a.id) or (p.url and p.url == a.url):
+                return f"the same article as {p.label}"
+        if not self.published:
+            return None
+        prompt = render(
+            self.template,
+            published=published_list(self.published),
+            title=a.title,
+            published_at=a.published_at[:10],
+            lead=a.lead or a.summary or NO_LEAD,
+        )
+        try:
+            r = ask_json(self.llm, prompt, REPEAT_SCHEMA, lambda d: parse_repeat(d, self.published))
+        except InvalidReply as e:
+            log.warning("Repeat check failed (kept): %s (%s)", a.title, e)
+            return None
+        if r.of is None:
+            return None
+        if r.new_development:
+            note = f"new development since {r.of.label}: {r.whats_new or 'not said'}"
+            self.notes[a.id] = note
+            log.info("Kept (%s): %s", note, a.title)
+            return None
+        return f"same event as {r.of.label}"
+
+
 # ---------- database ----------
 
 
@@ -595,7 +798,7 @@ def load_articles(conn: sqlite3.Connection, week: str) -> list[Article]:
         """SELECT a.id, a.title, COALESCE(a.summary, '') AS summary, a.url, a.lang,
                   s.name AS source, COALESCE(a.publisher, s.name) AS publisher, s.region,
                   CAST(s.weight AS INTEGER) AS weight, a.coverage, a.published_at,
-                  s.url AS feed_url
+                  s.url AS feed_url, a.page_date
            FROM articles a JOIN sources s ON s.id = a.source_id
            WHERE a.week = ? AND a.status IN ('candidate', 'ranked', 'rejected', 'picked')
            ORDER BY a.published_at DESC""",
@@ -642,6 +845,7 @@ def cached_triage_run(
     articles: Sequence[Article],
     sector: Sector,
     outlets: Mapping[str, str],
+    window: str = "the last 7 days",
 ) -> dict[int, int]:
     """Triage, reusing triage_cache: only headlines never triaged with this model, prompt and
     outlet list go to the model."""
@@ -650,7 +854,7 @@ def cached_triage_run(
     todo = [a for a in articles if a.id not in importance]
     log.info("Triage with %s: %d headlines cached, %d to read", model, len(importance), len(todo))
     if todo:
-        new = triage(llm, template, todo, outlets)
+        new = triage(llm, template, todo, outlets, window)
         save_triage(conn, new, key)
         importance.update(new)
     return importance
@@ -762,9 +966,11 @@ def _rank(
     limit: int,
     run_id: int | None,
     timer: Timer,
+    window: Window,
 ) -> list[Ranked]:
     rank_tpl, triage_tpl = load_prompt("rank.txt", sector), load_prompt("triage.txt", sector)
     outlets = load_outlets()
+    week_text = window_text(window.start, window.end)
     # The filled-in template includes the sector's words, so a pack edit re-scores. The home
     # country's +1 is stored with the scores, so it is part of the key too.
     cache_key = (
@@ -775,7 +981,7 @@ def _rank(
         todo = list(articles)
     else:
         importance = cached_triage_run(
-            conn, triage_llm, triage_llm.model, triage_tpl, articles, sector, outlets
+            conn, triage_llm, triage_llm.model, triage_tpl, articles, sector, outlets, week_text
         )
         todo = shortlist(articles, importance, limit)
         log.info(
@@ -786,6 +992,9 @@ def _rank(
         )
 
     todo = fetch_leads(conn, todo)
+    shortlisted = len(todo)
+    todo = drop_stale(conn, todo, window.start.date())
+    stale = shortlisted - len(todo)
     timer.lap("opening paragraphs")
     ranked: list[Ranked] = []
     failed = 0
@@ -794,7 +1003,7 @@ def _rank(
         scores = cached_scores(conn, a.id, key, sector.score_weights)
         if scores is None:
             try:
-                scores = score_article(llm, rank_tpl, a, sector, outlets)
+                scores = score_article(llm, rank_tpl, a, sector, outlets, week_text)
             except InvalidReply as e:
                 failed += 1
                 log.warning("Skipped (invalid JSON after retries): %s (%s)", a.title, e)
@@ -809,21 +1018,26 @@ def _rank(
     timer.lap("scoring")
     rejected = [r for r in ranked if r.scores.rejected]
     log.info(
-        "Scored %d, rejected %d (ads %d, minor updates %d), capped out of scope %d, "
-        "invalid JSON %d",
+        "Scored %d, rejected %d (ads %d, minor updates %d, evergreen %d), capped out of scope "
+        "%d, invalid JSON %d; old stories re-dated by their feed %d",
         len(ranked),
         len(rejected),
         sum(r.scores.is_ad for r in ranked),
         sum(r.scores.is_minor and not r.scores.is_ad for r in ranked),
+        sum(r.scores.rejected == EVERGREEN for r in ranked),
         sum("capped at" in r.scores.reason for r in ranked),
         failed,
+        stale,
     )
 
     same_story = make_same_story(llm, load_prompt("same_story.txt", sector))
     country_tpl = load_prompt("country_check.txt", sector)
+    published = load_published(conn, window.week)
+    repeat = RepeatCheck(llm, load_prompt("already_published.txt", sector), published)
+    log.info("Checking picks against %d stories of earlier issues", len(published))
 
     def pick(pool: list[Ranked]) -> list[Ranked]:
-        return pick_top(pool, same_story, max_outside_gulf=sector.max_non_gulf_picks)
+        return pick_top(pool, same_story, max_outside_gulf=sector.max_non_gulf_picks, repeat=repeat)
 
     def country_of(a: Article) -> str | None:
         text = full_text(conn, a)
@@ -837,6 +1051,12 @@ def _rank(
     picks, rescored = verify_picks(ranked, pick, country_of, sector.countries_in_scope)
     for r in rescored:  # this run only: the cache keeps the first score
         save_scores(conn, r.article, r.scores, "full-text-check", cache=False)
+    for i, r in enumerate(picks):  # a repeat kept for its new development says what is new
+        note = repeat.notes.get(r.article.id)
+        if note:
+            picks[i] = Ranked(r.article, replace(r.scores, reason=f"{r.scores.reason} [{note}]"))
+            save_scores(conn, r.article, picks[i].scores, "repeat-check", cache=False)
+    skipped = sum(1 for v in repeat.answers.values() if v)
     if len(picks) < TOP_N:
         log.warning("Only %d picks (need %d).", len(picks), TOP_N)
     full = sum(mark_picked(conn, r) for r in picks)
@@ -848,6 +1068,7 @@ def _rank(
         (
             f"candidates {len(articles)}, scored {len(ranked)}, picks {len(picks)}, "
             f"re-scored after full-text check {len(rescored)}, "
+            f"old stories re-dated {stale}, already published {skipped}, "
             f"full text {full}/{len(picks)}, "
             + ", ".join(f"{k} {v:.0f}s" for k, v in timer.steps.items()),
             run_id,
@@ -892,7 +1113,9 @@ def run(week: str | None, score_all: bool, limit: int, sector: Sector) -> int:
         timer.lap("keyword filter")
 
         try:
-            picks = _rank(conn, llm, triage_llm, articles, sector, score_all, limit, run_id, timer)
+            picks = _rank(
+                conn, llm, triage_llm, articles, sector, score_all, limit, run_id, timer, window
+            )
         except Exception as e:
             conn.execute(
                 "UPDATE runs SET status = 'failed', message = ?, "

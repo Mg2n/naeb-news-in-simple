@@ -1,7 +1,8 @@
 You check that the Arabic and English versions of one news story state the same facts. Both were written separately from the article below.
 
-Compare them fact by fact:
+Compare them fact by fact, the headlines as well as the bodies: each headline is a claim, and it must agree with the other version's headline and body.
 - numbers, amounts and currencies
+- what changed and which way: up, down or unchanged (تخفض lowers, ترفع raises, تثبت or "keeps steady" means unchanged; "cuts prices" and "keeps prices steady" is a mismatch)
 - "and" versus "or" (a fine AND jail is not a fine OR jail; "or both" matters)
 - "up to" versus an exact amount
 - who did it, and who it applies to
@@ -11,7 +12,7 @@ Compare them fact by fact:
 A mismatch is a fact the two versions state differently, so they cannot both be right. A rounded number in one version and the exact number in the other IS a numbers mismatch when the rounding changes the value: 97 ألف and 97,900 is a mismatch; "about 3,700" and 3,700 is not. A fact that only one version mentions is NOT a mismatch, whatever it is (a date, advice to contact a dealer, a website): leave it out of the list. Different wording, order or style is NOT a mismatch.
 
 For each mismatch give:
-- aspect: one of numbers, and_or, who, where, when, other
+- aspect: one of numbers, change, and_or, who, where, when, other
 - ar: the Arabic sentence, copied exactly
 - en: the English sentence, copied exactly
 - article: the article sentence about this fact, copied word for word in the article's language, or "not found"

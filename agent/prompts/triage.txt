@@ -6,7 +6,7 @@ Important means: it changes things for readers in Saudi Arabia or the Gulf. For 
 
 Arabic does not mean Gulf. A story about a country outside the Gulf ({{countries_in_scope}} are the countries in scope) is not Gulf news, even when it is in Arabic: give it importance 2 at most. Arabic-language news is often about {{countries_out_of_scope_hint}}.
 
-Leave out: ads, sales offers, listings, reviews, comparisons, tips, videos, quizzes, opinion pieces, stories where {{minor_definition}}, and anything that is not about {{topic}}.
+Leave out: anything where nothing new happened in the last 7 days ({{window}}): guides, explainers, and reminders of a rule, price or fine that did not change this week. Also leave out ads, sales offers, listings, reviews, comparisons, tips, videos, quizzes, opinion pieces, stories where {{minor_definition}}, and anything that is not about {{topic}}.
 
 {{sector_notes}}
 

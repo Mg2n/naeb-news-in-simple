@@ -1,4 +1,9 @@
-"""Download the full text of an article with trafilatura.
+"""Download the full text of an article with trafilatura, and the publish date on its page.
+
+The feed's date can be wrong: an outlet re-publishes an old story and the feed dates it today.
+The page's own date (htmldate from the page's metadata and URL; else trafilatura's metadata)
+lets the rank step reject it. It is trusted only when the article text came out of the same
+page: an app shell or cookie wall (no text) carries the site's date, not the article's.
 
 Google News items link to news.google.com/rss/articles/<id>, a JavaScript redirect that
 trafilatura cannot follow, so those are decoded to the publisher's URL first.
@@ -10,8 +15,10 @@ import json
 import logging
 import re
 from dataclasses import dataclass
+from datetime import date, timedelta
 from urllib.parse import urlparse
 
+import htmldate
 import httpx
 import trafilatura
 
@@ -20,12 +27,39 @@ log = logging.getLogger("fulltext")
 MIN_CHARS = 400  # shorter extractions are usually a cookie wall or a teaser
 GN_ARTICLE = re.compile(r"/(?:rss/)?articles/([^/?#]+)")
 GN_BATCH = "https://news.google.com/_/DotsSplashUi/data/batchexecute"
+OLDEST_PAGE_DATE = date(2000, 1, 1)  # earlier "dates" are template defaults, not publish dates
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 @dataclass(frozen=True)
 class FullText:
     url: str  # the publisher's URL (decoded from Google News when needed)
     text: str | None  # None when extraction failed
+    page_date: str | None = None  # publish date on the page, YYYY-MM-DD; None if none found
+    fetched: bool = False  # True when the page itself was downloaded (even without text or date)
+
+
+def page_date(html: str, url: str, today: date | None = None) -> str | None:
+    """The original publish date in the page: htmldate from the page's metadata and URL
+    (no guessing from the body text), else trafilatura's metadata. None when neither finds a
+    plausible date (from 2000 to tomorrow)."""
+    today = today or date.today()
+    found: str | None = None
+    try:
+        found = htmldate.find_date(html, original_date=True, extensive_search=False, url=url)
+        if not found:
+            meta = trafilatura.extract_metadata(html, default_url=url)
+            found = meta.date if meta else None
+    except Exception as e:  # a malformed page: no date rather than no article
+        log.info("No page date for %s (%s)", url, e.__class__.__name__)
+        return None
+    if not found or not _ISO_DATE.fullmatch(found[:10]):
+        return None
+    try:
+        d = date.fromisoformat(found[:10])
+    except ValueError:
+        return None
+    return d.isoformat() if OLDEST_PAGE_DATE <= d <= today + timedelta(days=1) else None
 
 
 def decode_google_news(url: str, client: httpx.Client) -> str | None:
@@ -68,5 +102,5 @@ def download(url: str, client: httpx.Client) -> FullText:
         log.warning("Download failed for %s (%s)", real, e.__class__.__name__)
         return FullText(real, None)
     if not text or len(text) < MIN_CHARS:
-        return FullText(real, None)
-    return FullText(real, text.strip())
+        return FullText(real, None, None, fetched=True)
+    return FullText(real, text.strip(), page_date(r.text, real), fetched=True)
