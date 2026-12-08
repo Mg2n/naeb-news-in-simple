@@ -46,6 +46,13 @@ topic_types: [other]      # story types (lowercase_with_underscores), must inclu
                           # per type (other excepted). Cars: [recall, prices_fuel, launch_new_model,
                           # ev_charging, regulation_traffic, industry_factory, market_sales, other]
 
+reminder_topic_types: []  # optional: story types where a reminder of an old rule is common. A story of
+                          # these types whose article text has none of change_words is a
+                          # "reminder, not news": novelty 1, never picked. Cars: [regulation_traffic]
+change_words:             # optional (needed with reminder_topic_types): words that show a change
+  ar: []                  # e.g. جديدة, تعديل, اعتبارًا من, يبدأ تطبيق
+  en: []                  # e.g. new, amended, effective, starting from
+
 score_weights:            # whole numbers 0-5; total = sum of weight x score
   gulf_relevance: 2
   impact: 1

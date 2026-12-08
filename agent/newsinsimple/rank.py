@@ -41,7 +41,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field, fields, replace
+from dataclasses import MISSING, dataclass, field, fields, replace
 from datetime import date, datetime
 from pathlib import Path
 from types import MappingProxyType
@@ -73,7 +73,7 @@ from newsinsimple.sector import (
     load_active,
 )
 from newsinsimple.sources import load_outlets, make_client, outlet_key, outlets_version
-from newsinsimple.topic import TopicFilter
+from newsinsimple.topic import TopicFilter, compile_keywords, fold_arabic
 
 log = logging.getLogger("rank")
 
@@ -95,6 +95,7 @@ NO_LEAD = "(could not be fetched: judge from the title and summary only)"
 PAGE_DATE_GAP = 7  # days a page's publish date may be off the feed's date
 PUBLISHED_ISSUES = 8  # earlier issues whose stories a pick must not repeat
 EVERGREEN = "evergreen (nothing new in the last 7 days)"
+REMINDER = "reminder, not news"
 
 SCORE_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -179,6 +180,7 @@ class Scores:
     topic_type: str = OTHER_TOPIC
     lead_used: bool = False  # False: scored from the headline and summary only
     new_this_week: bool = True  # False: a guide, explainer or unchanged rule (evergreen)
+    reminder: bool = False  # True: no change word in a reminder-type story (mark_reminder)
     weights: Mapping[str, int] = field(default=DEFAULT_WEIGHTS, compare=False, repr=False)
 
     @property
@@ -194,6 +196,8 @@ class Scores:
             return "minor update"
         if not self.new_this_week:
             return EVERGREEN
+        if self.reminder:
+            return REMINDER
         return None
 
     @property
@@ -362,6 +366,30 @@ def score_article(
     )
     s = replace(s, weights=sector.score_weights, lead_used=bool(a.lead))
     return boost_home(cap_out_of_scope(s, sector.countries_in_scope), sector.primary_country)
+
+
+def mark_reminder(s: Scores, text: str, sector: Sector) -> Scores:
+    """The sector's reminder rule: a story of one of its reminder_topic_types whose article text
+    has none of its change_words repeats a rule that already applied. Novelty 1, never picked."""
+    if s.topic_type not in sector.reminder_topic_types:
+        return s
+    words = compile_keywords(sector.change_words.all, plurals=False)
+    if words is None or words.search(fold_arabic(text)):
+        return s
+    return replace(
+        s,
+        novelty=1,
+        reminder=True,
+        reason=f"{s.reason} [{REMINDER}: no change word in the article]",
+    )
+
+
+def article_text(conn: sqlite3.Connection, a: Article) -> str:
+    """The text the reminder rule reads: the cached full text, else the opening paragraphs,
+    else the title and summary."""
+    row = conn.execute("SELECT text, text_source FROM articles WHERE id = ?", (a.id,)).fetchone()
+    body = row["text"] if row and row["text_source"] == "full" and row["text"] else ""
+    return f"{a.title}\n{a.summary}\n{body or a.lead or ''}"
 
 
 # ---------- opening paragraphs and full text ----------
@@ -870,10 +898,14 @@ def cached_scores(
     if not row:
         return None
     data = json.loads(row["scores_json"])
-    try:
-        values = {k: data[k] for k in Scores.__dataclass_fields__ if k != "weights"}
-    except KeyError:
-        return None
+    values = {}
+    for f in fields(Scores):
+        if f.name in ("weights", "reminder"):  # reminder: re-applied by mark_reminder each run
+            continue
+        if f.name in data:
+            values[f.name] = data[f.name]
+        elif f.default is MISSING:
+            return None
     return Scores(**values, weights=weights)
 
 
@@ -1010,21 +1042,26 @@ def _rank(
                 conn.execute("UPDATE articles SET status = 'skipped' WHERE id = ?", (a.id,))
                 conn.commit()
                 continue
-        save_scores(conn, a, scores, key)
-        ranked.append(Ranked(a, scores))
+        save_scores(conn, a, scores, key)  # the model's scores: the cache keeps them as they are
+        marked = mark_reminder(scores, article_text(conn, a), sector)
+        if marked is not scores:
+            log.info("Reminder, not news (no change word): %s", a.title)
+            save_scores(conn, a, marked, key, cache=False)
+        ranked.append(Ranked(a, marked))
         if i % 10 == 0:
             log.info("Scored %d/%d", i, len(todo))
 
     timer.lap("scoring")
     rejected = [r for r in ranked if r.scores.rejected]
     log.info(
-        "Scored %d, rejected %d (ads %d, minor updates %d, evergreen %d), capped out of scope "
-        "%d, invalid JSON %d; old stories re-dated by their feed %d",
+        "Scored %d, rejected %d (ads %d, minor updates %d, evergreen %d, reminders %d), capped "
+        "out of scope %d, invalid JSON %d; old stories re-dated by their feed %d",
         len(ranked),
         len(rejected),
         sum(r.scores.is_ad for r in ranked),
         sum(r.scores.is_minor and not r.scores.is_ad for r in ranked),
         sum(r.scores.rejected == EVERGREEN for r in ranked),
+        sum(r.scores.rejected == REMINDER for r in ranked),
         sum("capped at" in r.scores.reason for r in ranked),
         failed,
         stale,

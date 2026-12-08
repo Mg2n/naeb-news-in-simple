@@ -60,6 +60,14 @@ minor_update_definition: it is only a minor trim, colour, special edition, small
 topic_types: [recall, prices_fuel, launch_new_model, ev_charging, regulation_traffic,
               industry_factory, market_sales, other]
 
+# Reminders are not news: a story of these types whose article text has none of the change words
+# (a fine or rule that already applied, repeated by the traffic police) gets novelty 1 and cannot
+# be picked ("reminder, not news").
+reminder_topic_types: [regulation_traffic]
+change_words:
+  ar: [جديد, جديدة, تعديل, تعديلات, اعتبارًا من, يبدأ تطبيق, ابتداءً من, لأول مرة]
+  en: [new, amended, starting from, effective, for the first time]
+
 score_weights:
   gulf_relevance: 2
   impact: 2       # pilot issues: with 1, a press release tied with a deadline every reader must meet

@@ -53,7 +53,16 @@ OTHER_FIELDS = (
     "score_weights",
     "max_non_gulf_picks",
 )
-ALL_FIELDS = (*TEXT_FIELDS, *LIST_FIELDS, *LANG_TEXT_FIELDS, *KEYWORD_FIELDS, *OTHER_FIELDS)
+# Optional: reminder_topic_types (a subset of topic_types) and change_words (ar/en lists).
+REMINDER_FIELDS = ("reminder_topic_types", "change_words")
+ALL_FIELDS = (
+    *TEXT_FIELDS,
+    *LIST_FIELDS,
+    *LANG_TEXT_FIELDS,
+    *KEYWORD_FIELDS,
+    *OTHER_FIELDS,
+    *REMINDER_FIELDS,
+)
 PACK_FILES = ("sector.yaml", "sources.yaml")
 
 COUNTRY_NAMES = {
@@ -126,6 +135,9 @@ class Sector:
     puzzle_theme: str
     pack_dir: Path
     data_dir: Path
+    # A story of these types whose text has none of change_words is a reminder, not news.
+    reminder_topic_types: tuple[str, ...] = ()
+    change_words: Keywords = field(default_factory=Keywords)
 
     @property
     def sources_file(self) -> Path:
@@ -264,13 +276,16 @@ def load_sector(
         puzzle_theme=_text(raw["puzzle_theme"]),
         pack_dir=pack,
         data_dir=data_root / sector_id,
+        reminder_topic_types=tuple(str(t) for t in raw.get("reminder_topic_types") or ()),
+        change_words=_keywords(raw.get("change_words")),
     )
 
 
 def validate(raw: dict[str, Any], sector_id: str) -> list[str]:
     """Every problem in a parsed sector.yaml, as plain sentences. Empty means valid."""
     errors: list[str] = []
-    missing = [f for f in ALL_FIELDS if f not in raw and f not in ("drop_keywords", *LIST_FIELDS)]
+    optional = ("drop_keywords", *LIST_FIELDS, *REMINDER_FIELDS)
+    missing = [f for f in ALL_FIELDS if f not in raw and f not in optional]
     if missing:
         errors.append(f"missing fields: {', '.join(missing)}")
     unknown = sorted(set(raw) - set(ALL_FIELDS))
@@ -359,6 +374,28 @@ def validate(raw: dict[str, Any], sector_id: str) -> list[str]:
         v = raw["max_non_gulf_picks"]
         if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= 3:
             errors.append("max_non_gulf_picks must be a whole number from 0 to 3")
+    errors += _reminder_errors(raw)
+    return errors
+
+
+def _reminder_errors(raw: dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+    types = raw.get("reminder_topic_types") or []
+    if not isinstance(types, list):
+        return ["reminder_topic_types must be a list of topic_types"]
+    unknown = [str(t) for t in types if str(t) not in map(str, raw.get(TOPIC_FIELD) or [])]
+    if unknown:
+        errors.append(f"reminder_topic_types: not in topic_types: {', '.join(unknown)}")
+    words = raw.get("change_words")
+    if words is not None:
+        if not isinstance(words, dict) or set(words) - set(LANGS):
+            return [*errors, "change_words must have only 'ar' and 'en' lists"]
+        for lang in LANGS:
+            w = words.get(lang) or []
+            if not isinstance(w, list) or not all(_is_text(x) for x in w):
+                errors.append(f"change_words.{lang} must be a list of non-empty strings")
+    if types and not any((words or {}).get(lang) for lang in LANGS):
+        errors.append("reminder_topic_types needs change_words (ar or en)")
     return errors
 
 

@@ -311,3 +311,71 @@ def test_a_page_without_article_text_gives_no_date() -> None:
     long = "<p>" + "خبر عن السيارات في الرياض. " * 40 + "</p>"
     real = download("https://maaal.com/n/1", Client(page(meta, long)))  # type: ignore[arg-type]
     assert real.text and real.page_date == "2019-03-01"
+
+
+# ---------- reminders are not news (the sector's change words) ----------
+
+
+def traffic(**kw: Any) -> rank.Scores:
+    return parse_scores(score_reply(topic_type="regulation_traffic", **kw), ["regulation_traffic",
+                        "recall", "other"])  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("text", "reminder"),
+    [
+        ("يفرض المرور السعودي غرامة تصل إلى 900 ريال وفقًا للأنظمة المعمول بها.", True),
+        ("Traffic police warn drivers: news about fines of up to 900 riyals.", True),  # news
+        ("غرامات جديدة تصل إلى 900 ريال على المركبات الملوثة.", False),
+        ("يبدأ تطبيق النظام اعتباراً من 19 ديسمبر.", False),  # tanween folded
+        ("The amended law takes effect on 19 December.", False),
+        ("The rules are effective from today.", False),
+    ],
+)
+def test_a_traffic_rule_without_a_change_word_is_a_reminder(
+    cars: Sector, text: str, reminder: bool
+) -> None:
+    s = rank.mark_reminder(traffic(), text, cars)
+    assert s.reminder is reminder
+    if reminder:
+        assert s.novelty == 1 and s.rejected == rank.REMINDER
+        assert "[reminder, not news: no change word in the article]" in s.reason
+    else:
+        assert s.novelty == 5 and s.rejected is None
+
+
+def test_the_reminder_rule_only_applies_to_the_packs_types(cars: Sector, gardening: Sector) -> None:
+    recall = parse_scores(score_reply(topic_type="recall"), ["recall", "other"])
+    assert rank.mark_reminder(recall, "Hyundai recalls 3,700 cars.", cars) is recall
+    assert cars.reminder_topic_types == ("regulation_traffic",)
+    assert "اعتبارًا من" in cars.change_words.ar and "effective" in cars.change_words.en
+    assert gardening.reminder_topic_types == ()  # optional: no rule without the fields
+    assert rank.mark_reminder(traffic(), "an old rule", gardening).reminder is False
+
+
+def test_reminder_fields_are_validated() -> None:
+    from newsinsimple.sector import validate
+
+    base = {"topic_types": ["recall", "other"]}
+    assert "reminder_topic_types: not in topic_types: fines" in validate(
+        {**base, "reminder_topic_types": ["fines"], "change_words": {"en": ["new"]}}, "x"
+    )
+    assert "reminder_topic_types needs change_words (ar or en)" in validate(
+        {**base, "reminder_topic_types": ["recall"]}, "x"
+    )
+    assert "change_words must have only 'ar' and 'en' lists" in validate(
+        {**base, "change_words": {"fr": ["nouveau"]}}, "x"
+    )
+
+
+def test_cached_scores_from_before_a_new_field_still_load(cars: Sector) -> None:
+    c = connect(cars.db_path)
+    c.execute("INSERT INTO articles (id, url, title) VALUES (1, 'https://x/1', 't')")
+    old = {k: v for k, v in score_reply().items() if k != "new_this_week"}
+    old.update(lead_used=True, weights={}, total=0, cache_key="k")
+    c.execute(
+        "INSERT INTO score_cache (article_id, cache_key, scores_json) VALUES (1, 'k', ?)",
+        (json.dumps(old),),
+    )
+    s = rank.cached_scores(c, 1, "k", cars.score_weights)
+    assert s is not None and s.new_this_week is True and s.reminder is False

@@ -40,8 +40,9 @@ def fold_arabic(text: str) -> str:
     return AR_DIACRITICS.sub("", text).translate(AR_LETTERS)
 
 
-def keyword_pattern(keyword: str) -> str:
-    """Regex source for one keyword (see the module docstring for the rules)."""
+def keyword_pattern(keyword: str, plurals: bool = True) -> str:
+    """Regex source for one keyword (see the module docstring for the rules). plurals=False:
+    an English word does not also match with -s/-es ("new" must not match "news")."""
     if keyword.startswith("re:"):
         return keyword[3:]
     prefix_only = keyword.endswith("*")
@@ -51,12 +52,14 @@ def keyword_pattern(keyword: str) -> str:
         end = "" if prefix_only else _NO_LETTER_AFTER
     else:
         body = r"\s+".join(words)
-        end = "" if prefix_only else rf"(?:s|es)?{_NO_LETTER_AFTER}"
+        plural = r"(?:s|es)?" if plurals else ""
+        end = "" if prefix_only else rf"{plural}{_NO_LETTER_AFTER}"
     return f"{_NO_LETTER_BEFORE}{body}{end}"
 
 
-def compile_keywords(keywords: Iterable[str]) -> re.Pattern[str] | None:
-    parts = [f"(?:{keyword_pattern(k)})" for k in keywords if k.strip()]
+def compile_keywords(keywords: Iterable[str], plurals: bool = True) -> re.Pattern[str] | None:
+    """One pattern for the keywords; match it against fold_arabic(text)."""
+    parts = [f"(?:{keyword_pattern(k, plurals)})" for k in keywords if k.strip()]
     return re.compile("|".join(parts), re.IGNORECASE) if parts else None
 
 
