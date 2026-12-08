@@ -204,7 +204,8 @@ def create_app(
             state, pending = review.model_state(content), review.model_pending(content)
         running = bool(pending) and state.get("state") == "running"
         failed = bool(pending) and state.get("state") == "failed"
-        return {"mc": state, "mc_pending": pending, "mc_running": running, "mc_failed": failed}
+        return {"mc": state, "mc_pending": pending, "mc_label": review.pending_label(pending),
+                "mc_running": running, "mc_failed": failed}  # fmt: skip
 
     def issue_ctx(slug: str, out_dir: Path, content: dict[str, Any]) -> dict[str, Any]:
         """What the issue page and its partials (_checks, _kit, _model_checks) need."""
@@ -381,8 +382,7 @@ def create_app(
 
         def work(out_dir: Path, content: dict[str, Any]) -> str:
             changed = review.save_texts(sector, out_dir, content, form)
-            stories = ", ".join(str(n) for n in sorted(changed))
-            what = f"story {stories}" if changed else "the intro"
+            what = review.pending_label(sorted(changed)) or "nothing new"
             if changed:
                 start_model_checks(slug)
                 return (f"Saved {what}; the code checks ran and the cards were rebuilt. The model "

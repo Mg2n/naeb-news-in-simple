@@ -431,11 +431,68 @@ _NUMBER_WORD = re.compile(
 )
 
 
+# Arabic ordinals, on folded text (ة->ه, ى->ي, أ->ا): الرابعة عشرة = 14, الحادية والعشرين = 21.
+_AR_ORDINAL_UNITS = {
+    "اول": 1, "اولي": 1, "حادي": 1, "حاديه": 1, "ثاني": 2, "ثانيه": 2, "ثالث": 3, "ثالثه": 3,
+    "رابع": 4, "رابعه": 4, "خامس": 5, "خامسه": 5, "سادس": 6, "سادسه": 6, "سابع": 7, "سابعه": 7,
+    "ثامن": 8, "ثامنه": 8, "تاسع": 9, "تاسعه": 9, "عاشر": 10, "عاشره": 10,
+}  # fmt: skip
+_AR_TENS = {
+    "عشرون": 20, "عشرين": 20, "ثلاثون": 30, "ثلاثين": 30, "اربعون": 40, "اربعين": 40,
+    "خمسون": 50, "خمسين": 50, "ستون": 60, "ستين": 60, "سبعون": 70, "سبعين": 70,
+    "ثمانون": 80, "ثمانين": 80, "تسعون": 90, "تسعين": 90,
+}  # fmt: skip
+_AR_PREFIXED = r"(?<![^\W\d_])[وبف]?(?:ال|لل)"  # الرابعة, والرابعة, بالرابعة, للمرة
+_AR_ORDINAL = re.compile(
+    _AR_PREFIXED
+    + r"("
+    + "|".join(sorted(_AR_ORDINAL_UNITS, key=len, reverse=True))
+    + r")(?:\s+(عشره|عشر)|\s+و(?:ال)?("
+    + "|".join(sorted(_AR_TENS, key=len, reverse=True))
+    + r"))?(?![^\W\d_])"
+)
+_AR_TENS_ORDINAL = re.compile(  # العشرين (the twentieth) on its own
+    _AR_PREFIXED + "(" + "|".join(sorted(_AR_TENS, key=len, reverse=True)) + r")(?![^\W\d_])"
+)
+EN_ORDINALS = {
+    "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7, "eighth": 8, "ninth": 9, "tenth": 10,
+    "eleventh": 11, "twelfth": 12, "thirteenth": 13, "fourteenth": 14, "fifteenth": 15,
+    "sixteenth": 16, "seventeenth": 17, "eighteenth": 18, "nineteenth": 19, "twentieth": 20,
+}  # fmt: skip
+_EN_ORDINAL = re.compile(r"\b(" + "|".join(EN_ORDINALS) + r")\b", re.IGNORECASE)
+# "From a standstill" is a speed of 0: a body may write "0 to 100 km/h".
+_STANDSTILL = re.compile(
+    r"\bfrom\s+(?:a\s+)?(?:standstill|rest)\b"
+    r"|(?<![^\W\d_])من\s+(?:(?:وضع|وضعيه|حاله)\s+)?(?:ال)?(?:سكون|ثبات|توقف)(?![^\W\d_])",
+    re.IGNORECASE,
+)
+
+
+def ordinal_numbers(text: str) -> set[int]:
+    """Numbers written as ordinal words (الرابعة عشرة, fourteenth) and 0 for "from a
+    standstill" (من السكون, من الثبات)."""
+    folded = fold_arabic(text)
+    out = {EN_ORDINALS[m.group(1).lower()] for m in _EN_ORDINAL.finditer(text)}
+    for m in _AR_ORDINAL.finditer(folded):
+        n = _AR_ORDINAL_UNITS[m.group(1)]
+        if m.group(2):
+            n += 10
+        elif m.group(3):
+            n += _AR_TENS[m.group(3)]
+        out.add(n)
+    out.update(_AR_TENS[m.group(1)] for m in _AR_TENS_ORDINAL.finditer(folded))
+    if _STANDSTILL.search(folded):
+        out.add(0)
+    return out
+
+
 def number_forms(text: str) -> set[str]:
     """Every canonical number in a text, also multiplied out when a scale word follows it
-    ('1.5 million' gives 1.5 and 1500000). Small numbers written as words (three, ثلاثة)
-    count too, so a body may write them as digits."""
+    ('1.5 million' gives 1.5 and 1500000). Small numbers written as words (three, ثلاثة),
+    ordinals (الرابعة عشرة = 14) and "from a standstill" (= 0) count too, so a body may write
+    them as digits."""
     forms: set[str] = {str(NUMBER_WORDS[m.group(1).lower()]) for m in _NUMBER_WORD.finditer(text)}
+    forms.update(str(n) for n in ordinal_numbers(text))
     for _, canon, exp in numbers_in(text):
         forms.update(canon)
         if exp:
@@ -602,6 +659,7 @@ def http_status(url: str, client: httpx.Client | None = None) -> LinkStatus:
 # ---------- model checks ----------
 
 NEW_FACT, EXPLANATION = "new_fact", "editor_explanation"
+INTRO_FACTS = "intro facts"  # the check name of the intro's factcheck and comparison
 NOT_FOUND = "not found"
 FACTCHECK_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -880,6 +938,75 @@ def crosslang(
     a, e = f"{ar.headline}\n{ar.body}", f"{en.headline}\n{en.body}"
     facts = f"{title}\n{article_text}"
     return ask_json(llm, prompt, CROSSLANG_SCHEMA, lambda d: parse_crosslang(d, a, e, facts))
+
+
+INTRO_SOURCE_TITLE = "This week's stories (the intro may state only what they say)"
+
+
+def stories_text(stories: Sequence[StoryDraft]) -> str:
+    """The final headlines and bodies of every story, in both languages: the only facts the
+    intro may use."""
+    return "\n".join(
+        f"{s.position}. {s.ar.headline}. {s.ar.body}\n{s.position}. {s.en.headline}. {s.en.body}"
+        for s in stories
+    )
+
+
+@dataclass(frozen=True)
+class IntroCheck:
+    """The intro's model checks, against the stories (not the articles)."""
+
+    claims: dict[str, list[Claim] | None]  # factcheck by language; None if it could not run
+    mismatches: list[Mismatch] | None  # Arabic-English comparison; None if it could not run
+
+
+def intro_check(
+    llm: LLM,
+    factcheck_template: str,
+    crosslang_template: str,
+    stories: Sequence[StoryDraft],
+    intros: Mapping[str, str],
+) -> IntroCheck:
+    """Factcheck each intro against the final story texts, and compare the two intros."""
+    facts = stories_text(stories)
+    written = {lang: Written("", intros.get(lang, ""), "") for lang in ("ar", "en")}
+    claims: dict[str, list[Claim] | None] = {}
+    for lang, w in written.items():
+        try:
+            claims[lang] = factcheck(llm, factcheck_template, w, INTRO_SOURCE_TITLE, facts)
+        except (InvalidReply, httpx.HTTPError):
+            claims[lang] = None
+    try:
+        mismatches: list[Mismatch] | None = crosslang(
+            llm, crosslang_template, written["ar"], written["en"], INTRO_SOURCE_TITLE, facts
+        )
+    except (InvalidReply, httpx.HTTPError):
+        mismatches = None
+    return IntroCheck(claims, mismatches)
+
+
+def check_intro_facts(result: IntroCheck | None, rep: CheckReport) -> None:
+    """A claim in an intro that the stories do not state, or a fact the two intros state
+    differently, is a failure."""
+    rep.ran.append(INTRO_FACTS)
+    if result is None:
+        rep.add("warn", INTRO_FACTS, "skipped (no model)")
+        return
+    for lang in ("ar", "en"):
+        claims = result.claims.get(lang)
+        if claims is None:
+            rep.add("warn", INTRO_FACTS, "factcheck could not run (no valid model reply)",
+                    None, lang)  # fmt: skip
+            continue
+        for c in claims:
+            if c.flagged:
+                why = f" ({c.why})" if c.why else ""
+                rep.add("fail", INTRO_FACTS, f"not in the stories: {c.claim!r}{why}", None, lang)
+    if result.mismatches is None:
+        rep.add("warn", INTRO_FACTS, "comparison could not run (no valid model reply)")
+        return
+    for m in result.mismatches:
+        rep.add("fail", INTRO_FACTS, f"the intros disagree, {m.line()}")
 
 
 def same_event(llm: LLM, template: str, a: StoryDraft, b: StoryDraft) -> bool:
@@ -1215,9 +1342,10 @@ def run_checks(
     factchecks: Mapping[tuple[int, str], list[Claim] | None] | None = None,
     extras: Mapping[str, Mapping[str, str]] | None = None,
     crosslangs: Mapping[int, list[Mismatch] | None] | None = None,
+    intro: IntroCheck | None = None,
 ) -> CheckReport:
-    """Every check. Model checks run only when `same`, `factchecks` and `crosslangs` are
-    given. `extras`: the issue's other texts by language (intro, meme)."""
+    """Every check. Model checks run only when `same`, `factchecks`, `crosslangs` and `intro`
+    are given. `extras`: the issue's other texts by language (intro, meme)."""
     rep = CheckReport()
     check_complete(stories, rep)
     check_sources(stories, rep)
@@ -1233,6 +1361,7 @@ def run_checks(
     check_same_event(stories, same, rep)
     check_factcheck(stories, factchecks, rep)
     check_crosslang(stories, crosslangs, rep)
+    check_intro_facts(intro, rep)
     return rep
 
 

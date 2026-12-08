@@ -5,7 +5,7 @@
   <form method="post" action="/issues/{{ slug }}/export" class="inline">
     <button class="primary" {{ "disabled" if (open_count or busy or mc_pending) }}>
       {{ "Export copy kit again" if c.get("kit_exported_at") else "Export copy kit" }}</button>
-    {% if mc_pending %}<span class="bad">Blocked: the model checks {{ "failed" if mc_failed else "are still running" }} for story {{ mc_pending|join(", ") }}.</span>
+    {% if mc_pending %}<span class="bad">Blocked: the model checks {{ "failed" if mc_failed else "are still running" }} for {{ mc_label }}.</span>
     {% elif open_count %}<span class="bad">Blocked: {{ open_count }} open failure{{ "s" if open_count != 1 }}. Fix {{ "them" if open_count != 1 else "it" }} or mark reviewed, OK.</span>
     {% else %}<span class="muted">Writes {{ kit_path }} (same as make kit)</span>{% endif %}
   </form>

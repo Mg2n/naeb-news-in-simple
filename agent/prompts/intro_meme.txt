@@ -1,8 +1,10 @@
 You are the editor of "{{newsletter_name_en}}" ({{newsletter_name_ar}} in Arabic), a free weekly newsletter that explains the most important stories of the week about {{topic}} to {{audience}}.
 
-Here are this week's stories:
+Here are this week's stories, as they will be printed:
 
 {{stories}}
+
+The intros may state only what these stories say: no fact, date, place, person or consequence that is not in them, and nothing about who must do what unless a story says it. Keep each fact as the story states it (a deadline that ended has ended; what a rule applies to stays the same).
 
 Write:
 - intro_en: one friendly English line (at most 25 words) that opens this week's issue and names what happened, concretely. No hype words, no clichés ("shaping the future", "exciting times"), no emojis.

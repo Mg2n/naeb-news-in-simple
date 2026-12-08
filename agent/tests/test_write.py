@@ -344,6 +344,30 @@ def test_write_issue_end_to_end(cars: Sector, monkeypatch: pytest.MonkeyPatch) -
         assert conn.execute("SELECT intro_en FROM issues").fetchone()[0] == "Hi"
 
 
+def test_write_issue_factchecks_the_intro_against_the_stories(
+    cars: Sector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TIMEZONE", "Asia/Riyadh")
+    week = "2026-11-29"
+    with connect(cars.db_path) as conn:
+        seed(conn, week)
+    intro_prompts: list[str] = []
+
+    class IntroClaims(RoutingLLM):
+        def generate_json(self, prompt: str, schema: dict[str, Any]) -> str:
+            if "fact-checker" in prompt and "This week's stories" in prompt:
+                intro_prompts.append(prompt)
+                claim = "Hi" if "Summary body: Hi" in prompt else "أهلًا"
+                return fc_reply((claim, "new_fact", False, "not found"))
+            return super().generate_json(prompt, schema)
+
+    write_issue(cars, week, Timer(), llm=IntroClaims(), status_of=lambda u: LinkStatus(200, u))
+    content = json.loads((cars.output_dir / week / "content.json").read_text("utf-8"))
+    fails = [(f["check"], f["story"], f["lang"]) for f in content["checks"]["failures"]]
+    assert fails == [("intro facts", None, "ar"), ("intro facts", None, "en")]
+    assert len(intro_prompts) == 2 and all("Headline here" in p for p in intro_prompts)
+
+
 # ---------- proofreading and Arabic-English repair ----------
 
 

@@ -200,7 +200,7 @@ def test_edit_reruns_checks_and_rebuilds_cards(app: tuple, draft: Path) -> None:
     assert [(f["check"], f["story"], f["lang"]) for f in fails] == [("numbers", 2, "en")]
     warns = [(w["check"], w["story"]) for w in c["checks"]["warnings"]]
     assert ("length", 2) in warns  # a long headline is a warning
-    assert llm.calls == 3  # factcheck AR + EN and the comparison, for story 2 only
+    assert llm.calls == 6  # factcheck AR + EN and the comparison, for story 2 and the intro
     assert card_path(draft, 2, "en").stat().st_mtime_ns > before
     report = (draft / "report.md").read_text("utf-8")
     assert "## Checks: FAILED (1 failures)" in report
@@ -461,18 +461,19 @@ def test_a_save_queues_the_model_checks_and_export_waits(
     changed = review.save_texts(
         cars, draft, content, {"s2_en_body": wrong_number(draft, 2, "12", "99")}
     )
-    assert changed == {2}
+    assert changed == {2, review.INTRO}  # the intro is checked against the stories
     c = review.load_content(draft)
-    assert c["model_checks"]["state"] == "running" and review.model_pending(c) == [2]
+    assert c["model_checks"]["state"] == "running" and review.model_pending(c) == [0, 2]
     # The code checks already ran: the wrong number is a failure before the model answers.
     assert [(f["check"], f["story"]) for f in c["checks"]["failures"]] == [("numbers", 2)]
-    with pytest.raises(review.ReviewError, match="still running for story 2"):
+    with pytest.raises(review.ReviewError, match="still running for story 2 and the intro"):
         review.export_kit(cars, draft, c)
     page = app[0].get(f"/issues/{WEEK}")  # no worker yet (as after a restart): started now
     assert "Model checks done" in page.text  # sync in tests: it ran at once
     c = review.load_content(draft)
     assert review.model_pending(c) == [] and c["model_checks"]["state"] == "done"
-    assert "model checks for story 2: 0 failures" in (draft / "report.md").read_text("utf-8")
+    report = (draft / "report.md").read_text("utf-8")
+    assert "model checks for story 2 and the intro: 0 failures" in report
 
 
 def test_model_checks_replace_only_the_checked_stories_findings(cars: Sector, draft: Path) -> None:
@@ -489,6 +490,24 @@ def test_model_checks_replace_only_the_checked_stories_findings(cars: Sector, dr
     assert left == ["old story 3"]  # story 1's old finding went, story 3 kept its own
 
 
+def test_an_intro_edit_queues_only_the_intro_checks(cars: Sector, draft: Path) -> None:
+    content = review.load_content(draft)
+    content["checks"]["failures"] = [
+        {"check": "intro facts", "story": None, "lang": "en", "message": "old intro"},
+        {"check": "factcheck", "story": 1, "lang": "en", "message": "old story 1"},
+    ]
+    review.save_content(draft, content)
+    changed = review.save_texts(cars, draft, review.load_content(draft), {"intro_en": "New"})
+    assert changed == {review.INTRO}
+    assert review.model_pending(review.load_content(draft)) == [review.INTRO]
+    llm = LLM()
+    msg = review.run_model_checks(cars, draft, llm)
+    assert msg.startswith("Model checks done for the intro")
+    assert llm.calls == 3  # the intro's factcheck AR + EN and the comparison
+    left = [f["message"] for f in review.load_content(draft)["checks"]["failures"]]
+    assert left == ["old story 1"]  # the intro's old finding went, story 1 kept its own
+
+
 def test_a_story_edited_during_its_model_check_is_checked_again(cars: Sector, draft: Path) -> None:
     review.save_texts(cars, draft, review.load_content(draft), {"s2_en_headline": "First edit"})
 
@@ -501,7 +520,7 @@ def test_a_story_edited_during_its_model_check_is_checked_again(cars: Sector, dr
 
     llm = EditsOnce()
     review.run_model_checks(cars, draft, llm)
-    assert llm.calls == 6  # story 2 checked twice: 3 calls for each version
+    assert llm.calls == 12  # story 2 and the intro checked twice: 6 calls for each version
     c = review.load_content(draft)
     assert c["en"]["stories"][1]["headline"] == "Second edit" and review.model_pending(c) == []
 
@@ -519,9 +538,9 @@ def test_failed_model_checks_block_the_export_until_run_again(
     with pytest.raises(review.ReviewError, match="did not answer"):
         review.run_model_checks(cars, draft, Down())
     c = review.load_content(draft)
-    assert c["model_checks"]["state"] == "failed" and review.model_pending(c) == [3]
+    assert c["model_checks"]["state"] == "failed" and review.model_pending(c) == [0, 3]
     r = post(client, f"/issues/{WEEK}/export", {})
-    assert "failed%20for%20story%203" in r.headers["location"]
+    assert "failed%20for%20story%203%20and%20the%20intro" in r.headers["location"]
     page = client.get(f"/issues/{WEEK}").text
     assert "Model checks failed" in page and "Run again" in page
     post(client, f"/issues/{WEEK}/model-checks", {})  # the mocked model answers this time

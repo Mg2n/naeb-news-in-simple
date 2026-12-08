@@ -10,7 +10,9 @@ Status (content.json "status"): draft -> kit_exported -> sent.
 Checks after an edit: the code checks run again for the whole issue at once, before the save
 returns. The model checks (factcheck, Arabic-English comparison) run again only for the stories
 whose text changed, in the background: those stories go into content.json "model_checks"
-{state running/done/failed, pending [story numbers], message, at}, and run_model_checks clears
+{state running/done/failed, pending [story numbers; 0 is the intro], message, at}. The intro's
+model checks (factcheck against the stories, Arabic-English comparison) run again when the
+intro or any story changes, and run_model_checks clears
 them (the review app runs it on a thread). The export is blocked while any are pending. The
 other stories keep their earlier model results. The link check is not repeated (the links do
 not change in the review app). The editor can mark a failure "reviewed, OK" with a note; it is
@@ -39,6 +41,7 @@ from newsinsimple import kit, photos
 from newsinsimple.brand import load_brand
 from newsinsimple.cards import LANGS, build_images, existing_card
 from newsinsimple.checks import (
+    INTRO_FACTS,
     CheckReport,
     Finding,
     LinkStatus,
@@ -46,9 +49,11 @@ from newsinsimple.checks import (
     Written,
     check_crosslang,
     check_factcheck,
+    check_intro_facts,
     crosslang,
     factcheck,
     format_numbers,
+    intro_check,
     run_checks,
 )
 from newsinsimple.config import load_settings
@@ -62,7 +67,8 @@ from newsinsimple.write import edition_extras, intro_meme_from_content, write_is
 
 DRAFT, EXPORTED, SENT = "draft", "kit_exported", "sent"
 STATUS_LABEL = {DRAFT: "Draft", EXPORTED: "Kit exported", SENT: "Sent"}
-MODEL_CHECKS = ("factcheck", "cross-language")  # re-run by the model for edited stories only
+MODEL_CHECKS = ("factcheck", "cross-language", INTRO_FACTS)  # re-run for edited texts only
+INTRO = 0  # in "pending" and in the changed set: the intro (its model checks), not a story
 LOG_HEADING = "## Review log"
 
 
@@ -217,8 +223,14 @@ def drafts(sector: Sector, content: dict[str, Any]) -> list[StoryDraft]:
     return out
 
 
-def _model_findings(sector: Sector, stories: list[StoryDraft], llm: LLM) -> list[Finding]:
-    """Factcheck and Arabic-English comparison for the given stories, by the model."""
+def _model_findings(
+    sector: Sector,
+    stories: list[StoryDraft],
+    llm: LLM,
+    intro: tuple[list[StoryDraft], dict[str, str]] | None = None,
+) -> list[Finding]:
+    """Factcheck and Arabic-English comparison for the given stories, by the model; with
+    `intro` (every story, and the intros by language) also the intro's."""
     rep = CheckReport()
     fc_tpl = load_prompt("factcheck.txt", sector)
     cl_tpl = load_prompt("crosslang.txt", sector)
@@ -239,11 +251,33 @@ def _model_findings(sector: Sector, stories: list[StoryDraft], llm: LLM) -> list
         except (InvalidReply, httpx.HTTPError) as e:
             mismatches[s.position] = None
             errors.append(f"{e.__class__.__name__}: {e}")
-    if stories and len(errors) == 3 * len(stories):  # not one answer: the model is not there
+    asked = 3 * len(stories)
+    if intro is not None:
+        result = intro_check(llm, fc_tpl, cl_tpl, intro[0], intro[1])
+        answers = [*result.claims.values(), result.mismatches]
+        asked += len(answers)
+        errors += ["no valid reply for the intro" for a in answers if a is None]
+    if asked and len(errors) == asked:  # not one answer: the model is not there
         raise ReviewError(f"The model did not answer (is Ollama running?): {errors[-1][:200]}")
     check_factcheck(stories, claims, rep)
     check_crosslang(stories, mismatches, rep)
+    if intro is not None:
+        check_intro_facts(result, rep)
     return rep.findings
+
+
+def finding_part(f: Finding) -> int | None:
+    """The part a model finding belongs to: its story, or INTRO for the intro's checks."""
+    return INTRO if f.check == INTRO_FACTS else f.story
+
+
+def pending_label(parts: list[int]) -> str:
+    """For pending parts: "story 1, 2 and the intro"."""
+    stories = [str(n) for n in sorted(parts) if n != INTRO]
+    names = [f"story {', '.join(stories)}"] if stories else []
+    if INTRO in parts:
+        names.append("the intro")
+    return " and ".join(names)
 
 
 def saved_findings(content: dict[str, Any]) -> list[Finding]:
@@ -265,7 +299,7 @@ def _kept(content: dict[str, Any], changed: set[int]) -> list[Finding]:
         for f in saved_findings(content)
         if f.check == "link"
         or (f.check == "same-event" and "model check" in f.message)
-        or (f.check in MODEL_CHECKS and f.story not in changed)
+        or (f.check in MODEL_CHECKS and finding_part(f) not in changed)
     ]
 
 
@@ -304,7 +338,10 @@ def recheck(
         if f.check not in (*MODEL_CHECKS, "link") and not any(s in f.message for s in skipped)
     ]
     redo = [s for s in stories if s.position in changed]
-    model = _model_findings(sector, redo, llm) if redo and llm is not None else []
+    intro = _intro_input(content, stories) if INTRO in changed else None
+    model = []
+    if (redo or intro) and llm is not None:
+        model = _model_findings(sector, redo, llm, intro)
     return save_checks(out_dir, content, fresh + _kept(content, changed) + model, code.ran)
 
 
@@ -328,7 +365,19 @@ def queue_model_checks(content: dict[str, Any], stories: set[int]) -> None:
 
 
 def _story_texts(content: dict[str, Any], n: int) -> list[str]:
+    """The texts a part's model checks read: a story's, or for the intro every text."""
+    if n == INTRO:
+        stories = range(1, len(content["en"]["stories"]) + 1)
+        return [content[lang]["intro"] for lang in LANGS] + [
+            t for k in stories for t in _story_texts(content, k)
+        ]
     return [content[lang]["stories"][n - 1][f] for lang in LANGS for f in ("headline", "body")]
+
+
+def _intro_input(
+    content: dict[str, Any], stories: list[StoryDraft]
+) -> tuple[list[StoryDraft], dict[str, str]]:
+    return stories, {lang: content[lang]["intro"] for lang in LANGS}
 
 
 def run_model_checks(
@@ -351,12 +400,14 @@ def run_model_checks(
                 content["model_checks"] = done
                 save_content(out_dir, content)
                 n = len(open_failures(content))
-                return (f"Model checks done for story {', '.join(map(str, sorted(set(checked))))}"
+                return (f"Model checks done for {pending_label(sorted(set(checked)))}"
                         f": {n} open failure{'s' if n != 1 else ''}.")  # fmt: skip
             snap = {n: _story_texts(content, n) for n in pending}
-            stories = [s for s in drafts(sector, content) if s.position in snap]
+            every = drafts(sector, content)
+            stories = [s for s in every if s.position in snap]
+            intro = _intro_input(content, every) if INTRO in snap else None
         try:
-            found = _model_findings(sector, stories, llm)
+            found = _model_findings(sector, stories, llm, intro)
         except Exception as e:
             with lock:
                 content = load_content(out_dir)
@@ -364,22 +415,22 @@ def run_model_checks(
                 content["model_checks"] = {**state, "state": "failed", "at": now_utc(),
                                            "message": str(e)[:300]}  # fmt: skip
                 save_content(out_dir, content)
-                log(out_dir, f"model checks failed for story {pending}: {e}")
+                log(out_dir, f"model checks failed for {pending_label(pending)}: {e}")
             raise ReviewError(f"The model checks failed: {e}") from e
         with lock:
             content = load_content(out_dir)
             same = {n for n in snap if n <= len(content["en"]["stories"])
                     and _story_texts(content, n) == snap[n]}  # fmt: skip
             keep = [f for f in saved_findings(content)
-                    if not (f.check in MODEL_CHECKS and f.story in same)]  # fmt: skip
-            new = [f for f in found if f.story in same]
+                    if not (f.check in MODEL_CHECKS and finding_part(f) in same)]  # fmt: skip
+            new = [f for f in found if finding_part(f) in same]
             left = [n for n in model_pending(content) if n not in same]
             content["model_checks"] = {"state": "running" if left else "done", "pending": left,
                                        "message": "", "at": now_utc()}  # fmt: skip
             ran = content.get("checks", {}).get("checks_run") or []
             rep = save_checks(out_dir, content, keep + new, ran)
             fails = sum(f.level == "fail" for f in new)
-            log(out_dir, f"model checks for story {', '.join(map(str, sorted(same)))}: "
+            log(out_dir, f"model checks for {pending_label(sorted(same))}: "
                          f"{fails} failures; checks now {len(rep.failures)} failures")  # fmt: skip
             checked += sorted(same)
 
@@ -438,7 +489,8 @@ def save_texts(
     """Apply edited texts (fields intro_<lang>, s<n>_<lang>_headline, s<n>_<lang>_body), run
     the code checks again and rebuild the cards. The model checks of the changed stories are
     queued for run_model_checks (or run here, before returning, when `llm` is given). Returns
-    the stories whose text changed."""
+    the stories whose text changed, and INTRO when the intro or any story did (the intro is
+    checked against the stories)."""
     _not_sent(content)
     changed: set[int] = set()
     lines = []
@@ -450,6 +502,7 @@ def save_texts(
                 raise ReviewError(f"The {lang.upper()} intro cannot be empty.")
             lines.append(f"edited the intro ({lang}): {ed['intro']!r} -> {clean(form[key])!r}")
             ed["intro"] = clean(form[key])
+            changed.add(INTRO)
         for s in ed["stories"]:
             n = int(s["position"])
             for field in ("headline", "body"):
@@ -464,6 +517,8 @@ def save_texts(
                 changed.add(n)
     if not lines:
         return changed
+    if changed:
+        changed.add(INTRO)  # the intro is checked against the stories: check it again too
     _touched(out_dir, content)
     save_content(out_dir, content)
     _save_db(sector, content)
@@ -472,7 +527,7 @@ def save_texts(
     if changed and llm is None:
         queue_model_checks(content, changed)
     rep = recheck(sector, out_dir, content, changed, llm)
-    waiting = f"; model checks queued for story {', '.join(map(str, sorted(changed)))}"
+    waiting = f"; model checks queued for {pending_label(sorted(changed))}"
     log(out_dir, f"checks run again: {len(rep.failures)} failures, {len(rep.warnings)} warnings"
                  + (waiting if changed and llm is None else ""))  # fmt: skip
     rebuild_images(sector, out_dir, content)
@@ -665,10 +720,10 @@ def export_kit(sector: Sector, out_dir: Path, content: dict[str, Any]) -> Path:
     _not_sent(content)
     waiting = model_pending(content)
     if waiting:
-        stories = ", ".join(map(str, waiting))
+        stories = pending_label(waiting)
         if model_state(content).get("state") == "failed":
-            raise ReviewError(f"The model checks failed for story {stories}: run them again.")
-        raise ReviewError(f"The model checks are still running for story {stories}: wait for "
+            raise ReviewError(f"The model checks failed for {stories}: run them again.")
+        raise ReviewError(f"The model checks are still running for {stories}: wait for "
                           "them to finish.")  # fmt: skip
     blocking = open_failures(content)
     if len(blocking) == 1:

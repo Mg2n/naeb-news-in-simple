@@ -44,6 +44,7 @@ from newsinsimple.checks import (
     NEW_FACT,
     CheckReport,
     Claim,
+    IntroCheck,
     Mismatch,
     StoryDraft,
     Written,
@@ -53,6 +54,7 @@ from newsinsimple.checks import (
     evidence_in,
     factcheck,
     format_numbers,
+    intro_check,
     local_problems,
     numbers_in,
     quote_in_text,
@@ -1189,6 +1191,15 @@ def write_issue(
                 },
             )
         save_issue(conn, issue_id, stories, im)
+        intro_result: IntroCheck | None = None
+        if im is not None:
+            intro_result = intro_check(
+                checker,
+                fc_tpl,
+                prompts.crosslang,
+                stories,
+                {"ar": im.intro_ar, "en": im.intro_en},
+            )
         timer.lap("intro + meme")
 
         factchecks = {key: res.claims for key, res in attempts.items()}
@@ -1201,6 +1212,7 @@ def write_issue(
             factchecks=factchecks,
             extras=edition_extras(im),
             crosslangs={pos: pair.mismatches for pos, pair in pairs.items()},
+            intro=intro_result,
             **kwargs,
         )
         timer.lap("checks")

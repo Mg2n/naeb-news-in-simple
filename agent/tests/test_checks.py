@@ -6,8 +6,10 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from newsinsimple.checks import (
+    INTRO_FACTS,
     CheckReport,
     Claim,
+    IntroCheck,
     LinkStatus,
     StoryDraft,
     Written,
@@ -16,10 +18,12 @@ from newsinsimple.checks import (
     count_words,
     english_sentences,
     format_numbers,
+    intro_check,
     local_problems,
     missing_numbers,
     normalize_number,
     number_forms,
+    ordinal_numbers,
     run_checks,
     to_western_digits,
 )
@@ -184,6 +188,7 @@ def checks_of(stories: list[StoryDraft], **kw: object):  # type: ignore[no-untyp
         "same": lambda a, b: False,
         "factchecks": no_claims(stories),
         "crosslangs": {s.position: [] for s in stories},
+        "intro": IntroCheck({"ar": [], "en": []}, []),
     }
     args.update(kw)
     return run_checks(stories, NOW, **args)  # type: ignore[arg-type]
@@ -234,7 +239,12 @@ def test_same_event_fails_and_warnings_stay_separate() -> None:
 def test_too_few_stories_and_missing_model_checks() -> None:
     rep = run_checks([story(1)], NOW, status_of=ok_link)
     assert any("1 stories, need 3" in f.message for f in rep.failures)
-    assert {f.check for f in rep.warnings} == {"same-event", "factcheck", "cross-language"}
+    assert {f.check for f in rep.warnings} == {
+        "same-event",
+        "factcheck",
+        "cross-language",
+        "intro facts",
+    }
 
 
 def test_local_problems_feed_the_rewrite() -> None:
@@ -519,3 +529,82 @@ def test_arabic_letters_written_as_digits_fail_in_english() -> None:
 
     assert chat_digits("Lith Al Lam3a and Bad3ala partner") == ["Lam3a", "Bad3ala"]
     assert chat_digits("BMW X5, Toyota GR86, Audi Q8 and the 3 series") == []
+
+
+# ---------- ordinals and "from a standstill" ----------
+
+
+@pytest.mark.parametrize(
+    ("text", "number"),
+    [
+        ("ضمن النسخة الرابعة عشرة من جائزة السيارات", 14),
+        ("في دورتها الحادية والعشرين", 21),
+        ("للمرة الثالثة", 3),
+        ("بالنسخة العاشرة", 10),
+        ("the fourteenth edition", 14),
+        ("تندفع من السكون إلى 100 كم/س", 0),
+        ("من وضع الثبات إلى 100", 0),
+        ("from a standstill to 100 km/h", 0),
+    ],
+)
+def test_ordinal_words_and_standstill_are_numbers(text: str, number: int) -> None:
+    assert number in ordinal_numbers(text)
+    assert str(number) in number_forms(text)
+
+
+def test_a_body_may_write_ordinals_and_standstill_as_digits() -> None:
+    article = (
+        "فازت بجائزة ضمن النسخة الرابعة عشرة من جائزة السيارات الوطنية 2026. "
+        "وتندفع السيارة من السكون إلى 100 كم/س خلال 3.5 ثوانٍ."
+    )
+    body = "It won at the 14th National Car Awards 2026 and goes from 0 to 100 km/h in 3.5 seconds."
+    assert missing_numbers(body, article) == []
+    # Without the words, 14 and 0 are still not in the article.
+    assert missing_numbers(body, "It goes to 100 km/h in 3.5 seconds, 2026.") == ["14", "0"]
+
+
+# ---------- the intro, checked against the stories ----------
+
+
+class PromptsLLM:
+    def __init__(self, *replies: str) -> None:
+        self.replies, self.prompts = list(replies), []
+
+    def generate_json(self, prompt: str, schema: dict) -> str:  # type: ignore[type-arg]
+        self.prompts.append(prompt)
+        return self.replies.pop(0)
+
+
+def test_the_intro_is_checked_against_the_stories_not_the_articles() -> None:
+    stories = [story(1, article_text="SECRET article detail."), story(2), story(3)]
+    flagged = (
+        '{"claims": [{"claim": "Owners must leave", "kind": "new_fact", '
+        '"evidence": "not found", "supported": false, "why": "no story says it"}]}'
+    )
+    clash = (
+        '{"mismatches": [{"aspect": "who", "ar": "إخراج السيارات", "en": "Owners must leave", '
+        '"article": "take the cars out", "correct": "ar", "why": "the cars leave"}]}'
+    )
+    llm = PromptsLLM('{"claims": []}', flagged, clash)
+    result = intro_check(
+        llm,
+        "fact {{headline}} {{body}} {{title}} {{text}}",
+        "cmp {{ar_headline}} {{ar_body}} {{en_headline}} {{en_body}} {{title}} {{text}}",
+        stories,
+        {"ar": "انتهت المهلة، وعلى الملاك إخراج السيارات", "en": "Owners must leave"},
+    )
+    assert len(llm.prompts) == 3
+    for p in llm.prompts:
+        assert "Prices rose by 5% in Riyadh" in p and "ارتفعت الأسعار" in p  # the stories
+        assert "SECRET" not in p  # never the article
+    rep = checks_of(stories, intro=result)
+    fails = [(f.story, f.lang, f.message) for f in rep.failures if f.check == INTRO_FACTS]
+    assert [(story, lang) for story, lang, _ in fails] == [(None, "en"), (None, None)]
+    assert fails[0][2].startswith("not in the stories: 'Owners must leave'")
+    assert fails[1][2].startswith("the intros disagree, who mismatch: AR")
+
+
+def test_an_intro_check_with_no_answer_is_a_warning() -> None:
+    rep = checks_of([story(1), story(2), story(3)], intro=IntroCheck({"ar": [], "en": None}, None))
+    assert rep.failures == []
+    assert [(w.check, w.lang) for w in rep.warnings] == [(INTRO_FACTS, "en"), (INTRO_FACTS, None)]

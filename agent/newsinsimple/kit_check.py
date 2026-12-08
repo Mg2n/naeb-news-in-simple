@@ -168,7 +168,7 @@ def check_kit(
     not_run = [w for w in warns if w.get("check") in review.MODEL_CHECKS
                and "could not run" in str(w.get("message"))]  # fmt: skip
     if pending:
-        add(Item("model checks done", FAIL, f"still pending for story {pending}"))
+        add(Item("model checks done", FAIL, f"still pending for {review.pending_label(pending)}"))
     elif not set(review.MODEL_CHECKS) <= ran or not_run:
         missing = [f"story {w.get('story')} {w.get('check')}" for w in not_run]
         add(Item("model checks done", FAIL, "did not run: " + (", ".join(missing) or "all")))
