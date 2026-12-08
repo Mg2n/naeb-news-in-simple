@@ -22,7 +22,9 @@ import argparse
 import html
 import json
 import shutil
+import subprocess
 import sys
+from collections.abc import Callable
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -45,6 +47,76 @@ from newsinsimple.cards import LANGS, CardError, build_images, existing_card
 from newsinsimple.sector import Sector, SectorError
 
 BREVO_UNSUBSCRIBE = "{{ unsubscribe }}"  # Brevo's own unsubscribe-link tag
+
+
+READY_LABELS = {
+    "ar": {"subject": "عنوان الرسالة (Subject)", "preview": "نص المعاينة (Preview text)"},
+    "en": {"subject": "Subject", "preview": "Preview text"},
+}
+
+
+def ready_dir(sector: Sector, slug: str) -> Path:
+    """ready/<slug>/ next to the data folder (the repo root by default): the issue in each
+    language as one Markdown file that reads like the email, with its images beside it."""
+    return sector.data_dir.parent.parent / "ready" / slug
+
+
+def ready_image_names(lang: str, folder: Path) -> dict[str, str]:
+    """Kit image name in <lang>/ -> its name in ready/<slug>/ (both languages share the folder,
+    so each name ends in _<lang>)."""
+    return {p.name: f"{p.stem}_{lang}{p.suffix}" for p in sorted(folder.iterdir()) if p.is_file()
+            and p.suffix in (".png", ".jpg")}  # fmt: skip
+
+
+def issue_markdown(env: Environment, ctx: dict[str, Any], names: dict[str, str]) -> str:
+    """The issue as it reads in the email, top to bottom, with `names` for the image files."""
+    lang = ctx["lang"]
+    keys = ("issue_label", "source_label", "meme_title", "meme_alt", "footer_why", "unsub_label",
+            "made_by")  # fmt: skip
+    words = {k: _block(env, lang, k, ctx) for k in keys}
+    if ctx["puzzle"].get("solution"):
+        words["solution_title"] = _block(env, lang, "solution_title", ctx)
+
+    def local(path: str) -> str:
+        return names[Path(path).name]
+
+    stories = [{**s, "image": local(s["image"])} for s in ctx["stories"]]
+    puzzle = {**ctx["puzzle"], "image": local(ctx["puzzle"]["image"])}
+    if puzzle.get("solution"):
+        puzzle["solution"] = {**puzzle["solution"], "image": local(puzzle["solution"]["image"])}
+    return (
+        env.overlay(autoescape=False)
+        .get_template("issue.md.j2")
+        .render(
+            **{
+                **ctx,
+                "stories": stories,
+                "puzzle": puzzle,
+                "logo": local(ctx["logo"]),
+                "meme": {**ctx["meme"], "image": local(ctx["meme"]["image"])},
+            },
+            words=words,
+            labels=READY_LABELS[lang],
+            subject=subject_line(ctx, words["issue_label"]),
+            preview=preview_text(ctx),
+            date=longdate(ctx["slug"], lang),
+            brevo_unsubscribe=BREVO_UNSUBSCRIBE,
+        )
+    )
+
+
+def open_ready(folder: Path, run: Callable[..., Any] = subprocess.Popen) -> None:
+    """Open ready/<slug>/ in the file manager and issue_ar.md in the default Markdown app."""
+    md = folder / "issue_ar.md"
+    if sys.platform == "darwin":
+        run(["open", str(folder)])
+        run(["open", str(md)])
+    elif sys.platform == "win32":
+        run(["explorer", str(folder)])
+        run(["cmd", "/c", "start", "", str(md)])
+    elif shutil.which("xdg-open"):
+        run(["xdg-open", str(folder)])
+        run(["xdg-open", str(md)])
 
 
 def kit_dir(sector: Sector, slug: str) -> Path:
@@ -136,6 +208,10 @@ def build_kit(sector: Sector, out_dir: Path, content: dict[str, Any]) -> Path:
     if kit.exists():
         shutil.rmtree(kit)
     kit.mkdir(parents=True)
+    ready = ready_dir(sector, slug)
+    if ready.exists():
+        shutil.rmtree(ready)
+    ready.mkdir(parents=True)
     puzzle = mishwar.generate(sector.id, slug)
     prev = previous_issue(sector, slug)
     env = environment()
@@ -168,6 +244,10 @@ def build_kit(sector: Sector, out_dir: Path, content: dict[str, Any]) -> Path:
         problems += email_problems(email, lang, BREVO_UNSUBSCRIBE)
         (kit / f"email_{lang}.html").write_text(email, encoding="utf-8")
         (folder / "kit.md").write_text(kit_markdown(env, ctx, prev is not None), encoding="utf-8")
+        names = ready_image_names(lang, folder)
+        for kit_name, ready_name in names.items():
+            shutil.copy(folder / kit_name, ready / ready_name)
+        (ready / f"issue_{lang}.md").write_text(issue_markdown(env, ctx, names), encoding="utf-8")
         shutil.make_archive(str(kit / lang), "zip", root_dir=kit, base_dir=lang)
     for leftover in ("_tmp", "next_week/ar", "next_week/en"):
         shutil.rmtree(kit / leftover, ignore_errors=True)
@@ -200,6 +280,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {p.stat().st_size / 1024:>7.1f} KB  {p.relative_to(kit)}")
     print(f"Kit ready: {kit}")
     print(f"next_week/ holds this puzzle's solution for the {next_sunday(content['slug'])} kit.")
+    ready = ready_dir(sector, content["slug"])
+    print(f"Ready to send: {ready}/issue_ar.md and issue_en.md")
+    open_ready(ready)
     return 0
 
 

@@ -535,7 +535,7 @@ def test_a_story_edited_during_its_model_check_is_checked_again(cars: Sector, dr
 
 
 def test_failed_model_checks_block_the_export_until_run_again(
-    cars: Sector, draft: Path, app: tuple
+    cars: Sector, draft: Path, app: tuple, ready_opened: list[Path]
 ) -> None:
     client, _, _ = app
     review.save_texts(cars, draft, review.load_content(draft), {"s3_en_headline": "Changed"})
@@ -558,6 +558,8 @@ def test_failed_model_checks_block_the_export_until_run_again(
         "msg=Copy%20kit%20exported"
         in post(client, f"/issues/{WEEK}/export", {}).headers["location"]
     )
+    ready = kit.ready_dir(cars, WEEK)  # opened in Finder, issue_ar.md in the Markdown app
+    assert ready_opened == [ready] and (ready / "issue_ar.md").exists()
 
 
 def test_the_badge_sends_the_panels_when_the_checks_are_over(

@@ -9,6 +9,9 @@ site/.dev.vars.*
 # Pipeline data (pipeline.db, output/, backups/)
 data/
 
+# Ready-to-send Markdown per issue (make kit / Export copy kit)
+ready/
+
 # Python
 __pycache__/
 *.py[cod]

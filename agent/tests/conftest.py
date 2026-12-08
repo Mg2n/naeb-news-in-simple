@@ -17,3 +17,13 @@ def cars(tmp_path: Path) -> Sector:
 @pytest.fixture
 def gardening(tmp_path: Path) -> Sector:
     return load_sector("gardening", FIXTURE_SECTORS, tmp_path / "data")
+
+
+@pytest.fixture(autouse=True)
+def ready_opened(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Never open Finder or a Markdown app from a test: record what an export would open."""
+    from newsinsimple import kit
+
+    opened: list[Path] = []
+    monkeypatch.setattr(kit, "open_ready", lambda folder, run=None: opened.append(folder))
+    return opened

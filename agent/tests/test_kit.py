@@ -1,6 +1,7 @@
 """The copy kit (make kit) and the Mishwar puzzle images."""
 
 import json
+import re
 import zipfile
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from PIL import Image
 
 from newsinsimple import kit, mishwar
 from newsinsimple.brand import load_brand
+from newsinsimple.build_email import environment
 from newsinsimple.sector import Sector
 from tests.test_build import content
 
@@ -120,11 +122,61 @@ def test_kit_is_rebuilt_from_scratch(cars: Sector) -> None:
     assert not stale.exists()
 
 
-def test_main(cars: Sector, monkeypatch, capsys) -> None:
+def test_main(cars: Sector, monkeypatch, capsys, ready_opened: list[Path]) -> None:
     draft(cars, "2026-12-06", 1)
     monkeypatch.setattr(kit, "load_issue", lambda s, slug: (cars, *_load(cars, slug)))
     assert kit.main(["--slug", "2026-12-06"]) == 0
-    assert "Kit ready" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Kit ready" in out and "Ready to send:" in out
+    assert ready_opened == [kit.ready_dir(cars, "2026-12-06")]
+
+
+# ---------- ready/<slug>/: the issue as it reads ----------
+
+
+def test_ready_folder_reads_like_the_email(cars: Sector) -> None:
+    draft(cars, "2026-11-29", 1)
+    out, c = draft(cars, "2026-12-06", 2)
+    kit.build_kit(cars, out, c)
+    ready = kit.ready_dir(cars, "2026-12-06")
+    assert ready == cars.data_dir.parent.parent / "ready" / "2026-12-06"
+    files = {p.name for p in ready.iterdir()}
+    for lang in ("ar", "en"):
+        assert {f"card_{n}_{lang}.png" for n in (1, 2, 3)} <= files
+        assert {
+            f"{x}_{lang}.png" for x in ("meme", "logo", "mishwar", "last_week_solution")
+        } <= files
+        md = (ready / f"issue_{lang}.md").read_text("utf-8")
+        images = re.findall(r"!\[[^\]]*\]\(([^)]+)\)", md)
+        assert images and all(name in files for name in images)  # every image shows inline
+        assert images == [f"logo_{lang}.png", *(f"card_{n}_{lang}.png" for n in (1, 2, 3)),
+                          f"meme_{lang}.png", f"mishwar_{lang}.png",
+                          f"last_week_solution_{lang}.png"]  # fmt: skip
+        assert "{{ unsubscribe }}" in md
+    en = (ready / "issue_en.md").read_text("utf-8")
+    assert not en.startswith("<div")
+    assert "```text\nIssue 2: Story 1 headline here\n```" in en  # subject, ready to copy
+    assert "```text\nStory 2 headline here · Story 3 headline here\n```" in en  # preview
+    order = ["**Subject**", "**Preview text**", "Intro", "**1. Story 1 headline here**",
+             "Source: [Gulf News](https://example.com/1?a=1&b=2)", "**2. ", "**3. ",
+             "## Meme of the week", "## Mishwar", "Mishwar solved (issue 1)",
+             "You get this email because you subscribed to News In Simple."]  # fmt: skip
+    found = [en.index(x) for x in order]
+    assert found == sorted(found), order
+    ar = (ready / "issue_ar.md").read_text("utf-8")
+    assert ar.startswith('<div dir="rtl">\n\n') and ar.rstrip().endswith("</div>")
+    assert "المصدر: [جلف نيوز](https://example.com/1?a=1&b=2)" in ar
+
+
+def test_a_photo_credit_follows_its_story(cars: Sector) -> None:
+    out, c = draft(cars, "2026-12-06", 1)
+    md = kit.issue_markdown(
+        environment(),
+        {**kit.kit_context(c, "en", load_brand(cars.pack_dir), cars, out, None)},
+        {**{f"card_{n}.png": f"card_{n}_en.png" for n in (1, 2, 3)}, "meme.png": "m.png",
+         "logo.png": "l.png", "mishwar.png": "p.png"},
+    )  # fmt: skip
+    assert "<small>" not in md  # no photo chosen: no credit line
 
 
 def _load(sector: Sector, slug: str) -> tuple[Path, dict]:

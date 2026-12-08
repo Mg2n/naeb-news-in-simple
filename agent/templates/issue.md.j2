@@ -1,0 +1,66 @@
+{#- One language of the issue as it reads in the email, top to bottom (ready/<slug>/issue_<lang>.md).
+    Images sit next to this file. Markdown, not HTML (rendered with autoescape off). -#}
+{% if lang == "ar" %}<div dir="rtl">
+
+{% endif -%}
+**{{ labels.subject }}**
+
+```text
+{{ subject }}
+```
+
+**{{ labels.preview }}**
+
+```text
+{{ preview }}
+```
+
+---
+
+![{{ name }}]({{ logo }})
+
+{{ words.issue_label }} · {{ date }}
+
+{{ intro }}
+{% for s in stories %}
+
+![{{ s.card_alt }}]({{ s.image }})
+
+**{{ s.position }}. {{ s.headline }}**
+
+{{ s.body }}
+
+{{ words.source_label }}: [{{ s.source_name }}]({{ s.source_url }})
+{% if s.photo_credit %}
+
+<small>{{ s.photo_credit }}</small>
+{% endif %}
+{% endfor %}
+
+## {{ words.meme_title }}
+
+![{{ words.meme_alt }}: {{ meme.top_text }} / {{ meme.bottom_text }}]({{ meme.image }})
+
+## {{ puzzle.name }}
+
+{{ puzzle.teaser }}
+
+![{{ puzzle.name }} #{{ number }}]({{ puzzle.image }})
+{% if puzzle.solution %}
+
+## {{ words.solution_title }}
+
+![{{ puzzle.name }} #{{ puzzle.solution.number }}]({{ puzzle.solution.image }})
+{% endif %}
+
+---
+
+{{ words.footer_why }}
+
+[{{ words.unsub_label }}]({{ brevo_unsubscribe }})
+
+{{ words.made_by }}
+{% if lang == "ar" %}
+
+</div>
+{% endif %}

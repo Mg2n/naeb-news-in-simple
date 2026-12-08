@@ -157,9 +157,11 @@ def create_app(
     sync_jobs: bool = False,
     photo_client: Any = None,
     finder: Callable[[Path], None] = review.show_in_finder,
+    opener: Callable[[Path], None] | None = None,
 ) -> FastAPI:
     """The app for one sector. llm makes the model client (Ollama by default); the rest is for
-    tests: status_of (link checks when regenerating), sync_jobs, photo_client, finder."""
+    tests: status_of (link checks when regenerating), sync_jobs, photo_client, finder, opener
+    (what opens ready/<slug>/ after an export; kit.open_ready by default)."""
     app = FastAPI(title="News In Simple review", docs_url=None, redoc_url=None, openapi_url=None)
     env = templates()
     jobs = Jobs(sync=sync_jobs)
@@ -459,7 +461,9 @@ def create_app(
     def export(slug: str) -> Response:
         def work(out_dir: Path, content: dict[str, Any]) -> str:
             folder = review.export_kit(sector, out_dir, content)
-            return f"Copy kit exported to {folder}"
+            ready = kit.ready_dir(sector, content["slug"])
+            (opener or kit.open_ready)(ready)
+            return f"Copy kit exported to {folder}; ready to send: {ready}"
 
         return change(slug, "kit", work)
 
